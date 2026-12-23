@@ -1,0 +1,17 @@
+[package]
+name = "moviepy_rattle"
+version = "0.1.0"
+edition = "2026"
+kind = "bin"
+o3 = true
+description = "Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics & short-form video compositor: .comp timelines, RGBA SDF compositor, 8x16 bitmap typography, GIF89a/LZW, PNG (zlib-stored), YUV4MPEG2 Y4M encoders. Karaoke captions, lower-thirds, PiP cards, promo videos, animated GIFs at 1080p/4K."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/moviepy-rattle"
+keywords = ["video", "motion-graphics", "gif", "png", "compositor", "verified", "declarative"]
+
+[toolchain]
+rattle = "0.1.0"
+require_proved = true
+
+[dependencies]
+moviepy_rattle_core = "0.1.0"

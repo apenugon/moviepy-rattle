@@ -1,0 +1,135 @@
+#![targets("x86_64-linux")]
+
+use moviepy_rattle_core::{
+    rgba_premul_channel, porter_duff_over_channel, canvas_dim_valid,
+    framebuffer_rgba_bytes, pixel_offset_rgba, clip_rect_contains, fps_valid,
+    frame_count_for_duration, timeline_clip_active, ease_quad_out_milli,
+    rgb_to_y_bt601, audio_sample_index_for_frame,
+};
+use std::time::Instant;
+
+const ITERS: u64 = 200000;
+
+#[unconfined]
+fn print_bench(name: &str, total_ns: u64, iters: u64) {
+    let ns100 = (total_ns.saturating_mul(100)) / iters;
+    let whole = ns100 / 100;
+    let frac = ns100 % 100;
+    if frac < 10 {
+        println!("BENCH {} {}.0{}", name, whole, frac);
+    } else {
+        println!("BENCH {} {}.{}", name, whole, frac);
+    }
+}
+
+#[unconfined]
+pub fn main() {
+    let mut acc: u64 = 0;
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let c = std::hint::black_box((i % 256) as u32);
+        let a = std::hint::black_box((i % 256) as u32);
+        acc = acc.wrapping_add(rgba_premul_channel(c, a) as u64);
+    }
+    print_bench("rgba_premul_channel", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let sc = std::hint::black_box((i % 256) as u32);
+        let sa = std::hint::black_box((i % 256) as u32);
+        let dc = std::hint::black_box((i % 256) as u32);
+        acc = acc.wrapping_add(porter_duff_over_channel(sc, sa, dc) as u64);
+    }
+    print_bench("porter_duff_over_channel", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let w = std::hint::black_box((i % 4000) as u32);
+        let h = std::hint::black_box((i % 2500) as u32);
+        acc = acc.wrapping_add(canvas_dim_valid(w, h) as u64);
+    }
+    print_bench("canvas_dim_valid", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let w = std::hint::black_box((i % 4000) as u32);
+        let h = std::hint::black_box((i % 2500) as u32);
+        acc = acc.wrapping_add(framebuffer_rgba_bytes(w, h));
+    }
+    print_bench("framebuffer_rgba_bytes", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let x = std::hint::black_box((i % 4000) as u32);
+        let y = std::hint::black_box((i % 2500) as u32);
+        let w = std::hint::black_box((i % 4000) as u32);
+        acc = acc.wrapping_add(pixel_offset_rgba(x, y, w));
+    }
+    print_bench("pixel_offset_rgba", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let px = std::hint::black_box((i % 2000) as u32);
+        let py = std::hint::black_box((i % 1200) as u32);
+        let rx = std::hint::black_box((i % 1000) as u32);
+        let ry = std::hint::black_box((i % 800) as u32);
+        let rw = std::hint::black_box(1 + (i % 500) as u32);
+        let rh = std::hint::black_box(1 + (i % 300) as u32);
+        acc = acc.wrapping_add(clip_rect_contains(px, py, rx, ry, rw, rh) as u64);
+    }
+    print_bench("clip_rect_contains", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let f = std::hint::black_box((i % 200) as u32);
+        acc = acc.wrapping_add(fps_valid(f) as u64);
+    }
+    print_bench("fps_valid", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let dur = std::hint::black_box((i % 30000) as u32);
+        let fps = std::hint::black_box(1 + (i % 120) as u32);
+        acc = acc.wrapping_add(frame_count_for_duration(dur, fps) as u64);
+    }
+    print_bench("frame_count_for_duration", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let frame = std::hint::black_box((i % 3600) as u32);
+        let start = std::hint::black_box((i % 1800) as u32);
+        let end = std::hint::black_box(1 + (i % 3600) as u32);
+        acc = acc.wrapping_add(timeline_clip_active(frame, start, end) as u64);
+    }
+    print_bench("timeline_clip_active", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let t_m = std::hint::black_box((i % 2000) as u32);
+        acc = acc.wrapping_add(ease_quad_out_milli(t_m) as u64);
+    }
+    print_bench("ease_quad_out_milli", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let r = std::hint::black_box((i % 256) as u32);
+        let g = std::hint::black_box((i % 256) as u32);
+        let b = std::hint::black_box((i % 256) as u32);
+        acc = acc.wrapping_add(rgb_to_y_bt601(r, g, b) as u64);
+    }
+    print_bench("rgb_to_y_bt601", t.elapsed().as_nanos() as u64, ITERS);
+
+    let t = Instant::now();
+    for i in 0..ITERS {
+        let frame = std::hint::black_box((i % 3600) as u32);
+        let sr = std::hint::black_box(44100 + (i % 4000) as u32);
+        let fps = std::hint::black_box(1 + (i % 120) as u32);
+        acc = acc.wrapping_add(audio_sample_index_for_frame(frame, sr, fps));
+    }
+    print_bench("audio_sample_index_for_frame", t.elapsed().as_nanos() as u64, ITERS);
+
+    if acc == 0xffff_ffff_ffff_ffff {
+        println!("never {}", acc);
+    }
+}

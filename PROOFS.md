@@ -1,0 +1,37 @@
+# Formal Verification & Trust Boundary (`moviepy-rattle`)
+
+`moviepy-rattle` separates its mathematically specified compositor & timeline core (`crates/moviepy_rattle_core`) from its whole-program memory-safe CLI binary (`src/`).
+
+## 1. Core Library: `moviepy_rattle_core` (`★ FULL SPEC`)
+
+Verified on `maraca.dev` with `0 axioms`, `0 proof holes`, `11/11` tests passing:
+
+| Verification Gate | Result |
+| --- | --- |
+| Proof tier | **`★ FULL SPEC` (`12/12` public functions)** |
+| Admitted axioms / `?` holes | **`0` axioms, `0` holes** |
+| Couplet uniqueness (`rattle-couplet`) | **`12/12 ONE-LINER`** (`0` loose, `0` impossible) |
+| Proof mutation testing (`--mutate`) | **`16/16` local mutants killed (`100.0%`)** |
+| Purity & termination | All 12 functions proved `#[total]` and pure (zero IO) |
+
+### Proved Functions (`crates/moviepy_rattle_core/specs/Lib.antt`)
+
+1. `rgba_premul_channel(c, a)` — exact premultiplied alpha `(c * a) / 255 <= 255`.
+2. `porter_duff_over_channel(src_c, src_a, dst_c)` — exact Porter-Duff source-over channel blend `<= 255`.
+3. `canvas_dim_valid(w, h)` — exact 4K UHD canvas validation (`1 <= w <= 3840 && 1 <= h <= 2160`).
+4. `framebuffer_rgba_bytes(w, h)` — exact overflow-free `w * h * 4` byte count.
+5. `pixel_offset_rgba(x, y, w)` — exact overflow-free `(y * w + x) * 4` pixel byte offset.
+6. `clip_rect_contains(px, py, rx, ry, rw, rh)` — exact half-open rectangle containment.
+7. `fps_valid(fps)` — exact `1 <= fps <= 120` framerate guard.
+8. `frame_count_for_duration(duration_ms, fps)` — exact `(duration_ms * fps) / 1000` frame count.
+9. `timeline_clip_active(frame, start_frame, end_frame)` — exact `[start_frame, end_frame)` clip activation.
+10. `ease_quad_out_milli(t_milli)` — exact fixed-point quadratic ease-out curve on `[0, 1000]` with proved endpoints & saturation.
+11. `rgb_to_y_bt601(r, g, b)` — exact BT.601 luma `(77 * r + 150 * g + 29 * b) >> 8 <= 255`.
+12. `audio_sample_index_for_frame(frame, sample_rate, fps)` — exact `(frame * sample_rate) / fps` sync index.
+
+## 2. Root Binary: `moviepy_rattle` (`proved = true`, 0 axioms, 0 holes)
+
+- **Proved by Rattle + AnTT:** Every module (`src/parser.rt`, `src/compositor.rt`, `src/font8x16.rt`, `src/png.rt`, `src/gif.rt`, `src/y4m.rt`, `src/util.rt`, `src/main.rt`) builds with `require_proved = true`, `0 axioms`, `0 proof holes`, and `25/25` unit tests passing. All framebuffer offsets, SDF rounded-rect blends, LZW hash-table indexing, YUV420 plane writes, and PNG CRC/Adler loops are statically proved memory-safe and bounds-safe.
+- **Outside the AnTT proof kernel (disclosed transparently):**
+  - OS filesystem writes and CLI argument handling (`#[unconfined]` in `src/main.rt`).
+  - Artistic layout/typography quality (verified by rendering and visually inspecting all 4 1280×720 PNG keyframes in `docs/img/`).

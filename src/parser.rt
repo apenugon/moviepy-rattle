@@ -1,0 +1,569 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Declarative `.comp` timeline parser for `moviepy_rattle`.
+//!
+//! Grammar (one directive per line, `#` line comments):
+//!
+//!   Width <px>                       # canvas width  (default 1280)
+//!   Height <px>                      # canvas height (default 720)
+//!   Fps <n>                          # frames per second (1..=120)
+//!   Duration <ms>                    # timeline length in milliseconds
+//!   Output <file>                    # default output target (.gif/.png/.y4m)
+//!   Background Solid <#rrggbb>
+//!   Background Linear <#rrggbb> <#rrggbb> [<#rrggbb>]
+//!   Background Radial <#rrggbb> <#rrggbb>
+//!
+//!   <LayerKind> <start_ms>..<end_ms> [attrs...]
+//!     LayerKinds: GradientBg, Card, Title, Subtitle, Badge, LowerThird,
+//!                 ProgressBar, WaveBars, Karaoke
+//!     Attrs: Text, Subtitle, X, Y, W, H, Color, BgColor, Accent, Scale,
+//!            Radius, Thickness, Transition (fade|slide|ease_out|none),
+//!            Karaoke (word-by-word highlight on/off)
+//!
+//! All numbers parse with `parse_u32_prefix`; unknown attrs are ignored, so
+//! `.comp` files stay forward-compatible.
+
+use std::vec::Vec;
+
+use crate::util::{parse_u32_prefix, slice_safe, split_range, to_lower};
+
+/// Background style selector.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BgKind {
+    Solid,
+    LinearGradient,
+    RadialGradient,
+}
+
+/// Layer transition style.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    None,
+    Fade,
+    Slide,
+    EaseOut,
+}
+
+/// Layer kind discriminator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    Unknown,
+    GradientBg,
+    Card,
+    Title,
+    Subtitle,
+    Badge,
+    LowerThird,
+    ProgressBar,
+    WaveBars,
+    Karaoke,
+}
+
+/// One parsed timeline layer.
+#[derive(Drop)]
+pub struct Layer {
+    pub kind: LayerKind,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub transition: Transition,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub scale: u32,
+    pub radius: u32,
+    pub thickness: u32,
+    pub text: Vec<u8>,
+    pub color: crate::compositor::Rgb,
+    pub accent_color: crate::compositor::Rgb,
+    pub bg_color: crate::compositor::Rgb,
+    pub karaoke: bool,
+}
+
+/// A fully parsed `.comp` timeline.
+#[derive(Drop)]
+pub struct Composition {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration_ms: u32,
+    pub output: Vec<u8>,
+    pub bg_kind: BgKind,
+    pub bg_top: crate::compositor::Rgb,
+    pub bg_mid: crate::compositor::Rgb,
+    pub bg_bot: crate::compositor::Rgb,
+    pub bg_accent: crate::compositor::Rgb,
+    pub layers: Vec<Layer>,
+}
+
+/// Parse `#rrggbb` (or `rrggbb`) into an Rgb triple. Anything shorter or
+/// non-hex falls back to `fallback` per channel.
+#[partial]
+fn parse_hex_color(s: &[u8], fallback: u8) -> crate::compositor::Rgb {
+    let mut b: &[u8] = s;
+    if b.len() > 0 && b[0] == b'#' {
+        b = slice_safe(b, 1, b.len());
+    }
+    if b.len() < 6 {
+        return crate::compositor::rgb(fallback, fallback, fallback);
+    }
+    let hd = |i: usize| -> u8 {
+        let c: u8 = if i < b.len() { b[i] } else { b'0' };
+        let v: u32 = if c >= b'0' && c <= b'9' {
+            (c - b'0') as u32
+        } else if c >= b'a' && c <= b'f' {
+            (c - b'a') as u32 + 10
+        } else if c >= b'A' && c <= b'F' {
+            (c - b'A') as u32 + 10
+        } else {
+            0
+        };
+        if v > 15 { 15 } else { v as u8 }
+    };
+    let hi = |i: usize| -> u8 { hd(i) * 16 };
+    let r: u8 = hi(0) | hd(1);
+    let g: u8 = hi(2) | hd(3);
+    let bl: u8 = hi(4) | hd(5);
+    crate::compositor::rgb(r, g, bl)
+}
+
+/// Case-insensitive keyword match.
+#[partial]
+fn kw_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if to_lower(a[i]) != to_lower(b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Skip one whitespace-delimited token; return the remainder.
+#[partial]
+fn skip_word(b: &[u8]) -> &[u8] {
+    let mut i: usize = 0;
+    while i < b.len() && b[i] != b' ' && b[i] != b'\t' {
+        i = i + 1;
+    }
+    slice_safe(b, i, b.len())
+}
+
+/// Read the next token (word or double-quoted string) of a directive line.
+#[partial]
+fn next_word(b: &[u8]) -> (&[u8], &[u8]) {
+    let mut i: usize = 0;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\r') {
+        i = i + 1;
+    }
+    if i < b.len() && b[i] == b'"' {
+        let start: usize = i + 1;
+        i = start;
+        while i < b.len() && b[i] != b'"' {
+            i = i + 1;
+        }
+        let end: usize = i;
+        let next_pos: usize = if i < b.len() { i + 1 } else { i };
+        return (slice_safe(b, start, end), slice_safe(b, next_pos, b.len()));
+    }
+    let start: usize = i;
+    while i < b.len() && b[i] != b' ' && b[i] != b'\t' && b[i] != b'\r' {
+        i = i + 1;
+    }
+    (slice_safe(b, start, i), slice_safe(b, i, b.len()))
+}
+
+/// Parse a layer directive line into a Layer (kind + timing already known).
+#[partial]
+fn parse_layer_attrs(l: &mut Layer, rest: &[u8]) {
+    let mut cur: &[u8] = rest;
+    loop {
+        let (word, after) = next_word(cur);
+        if word.len() == 0 {
+            return;
+        }
+        cur = after;
+        if kw_eq(word, b"Text") || kw_eq(word, b"T") {
+            let (val, r2) = next_word(cur);
+            let mut tv: Vec<u8> = Vec::new();
+            let mut i: usize = 0;
+            while i < val.len() {
+                tv.push(val[i]);
+                i = i + 1;
+            }
+            l.text = tv;
+            cur = r2;
+        } else if kw_eq(word, b"Subtitle") || kw_eq(word, b"S") {
+            let (val, r2) = next_word(cur);
+            // Lower-third subtitle is appended after a NUL separator.
+            l.text.push(0);
+            let mut i: usize = 0;
+            while i < val.len() {
+                l.text.push(val[i]);
+                i = i + 1;
+            }
+            cur = r2;
+        } else if kw_eq(word, b"X") {
+            let (val, r2) = next_word(cur);
+            l.x = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"Y") {
+            let (val, r2) = next_word(cur);
+            l.y = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"W") {
+            let (val, r2) = next_word(cur);
+            l.w = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"H") {
+            let (val, r2) = next_word(cur);
+            l.h = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"Scale") {
+            let (val, r2) = next_word(cur);
+            l.scale = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"Radius") || kw_eq(word, b"R") {
+            let (val, r2) = next_word(cur);
+            l.radius = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"Thickness") || kw_eq(word, b"T2") {
+            let (val, r2) = next_word(cur);
+            l.thickness = parse_u32_prefix(val);
+            cur = r2;
+        } else if kw_eq(word, b"Color") {
+            let (val, r2) = next_word(cur);
+            l.color = parse_hex_color(val, 255);
+            cur = r2;
+        } else if kw_eq(word, b"BgColor") || kw_eq(word, b"Bg") {
+            let (val, r2) = next_word(cur);
+            l.bg_color = parse_hex_color(val, 22);
+            cur = r2;
+        } else if kw_eq(word, b"Accent") {
+            let (val, r2) = next_word(cur);
+            l.accent_color = parse_hex_color(val, 76);
+            cur = r2;
+        } else if kw_eq(word, b"Transition") {
+            let (val, r2) = next_word(cur);
+            if kw_eq(val, b"slide") {
+                l.transition = Transition::Slide;
+            } else if kw_eq(val, b"ease_out") {
+                l.transition = Transition::EaseOut;
+            } else if kw_eq(val, b"none") {
+                l.transition = Transition::None;
+            } else {
+                l.transition = Transition::Fade;
+            }
+            cur = r2;
+        } else if kw_eq(word, b"Karaoke") {
+            l.karaoke = true;
+        }
+        // unknown attrs are ignored (forward compatibility)
+    }
+}
+
+/// Parse a whole `.comp` script.
+#[partial]
+pub fn parse_comp(src: &[u8]) -> Composition {
+    let mut comp: Composition = Composition {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        duration_ms: 4000,
+        output: Vec::new(),
+        bg_kind: BgKind::Solid,
+        bg_top: crate::compositor::rgb(15, 17, 23),
+        bg_mid: crate::compositor::rgb(15, 17, 23),
+        bg_bot: crate::compositor::rgb(15, 17, 23),
+        bg_accent: crate::compositor::rgb(76, 141, 255),
+        layers: Vec::new(),
+    };
+
+    // Split into lines. `split_at_byte` returns `(line, after)` where `after`
+    // is the remainder after the delimiter; advance past it directly.
+    let mut pos: usize = 0;
+    while pos < src.len() {
+        let (line, after) = crate::util::split_at_byte(crate::util::slice_safe(src, pos, src.len()), b'\n');
+        pos = if after.len() < src.len() { src.len() - after.len() } else { pos };
+
+        // Strip whole-line `#` comments (first non-whitespace byte is `#`),
+        // preserving `#rrggbb` hex color tokens later on directive lines.
+        let mut work: &[u8] = line;
+        {
+            let mut ci: usize = 0;
+            while ci < work.len() && (work[ci] == b' ' || work[ci] == b'\t') {
+                ci = ci + 1;
+            }
+            if ci < work.len() && work[ci] == b'#' {
+                work = slice_safe(work, 0, 0);
+            }
+        }
+
+        let (kw, rest) = next_word(work);
+        if kw.len() == 0 {
+            continue;
+        }
+
+        if kw_eq(kw, b"Width") {
+            let (v, _) = next_word(rest);
+            comp.width = parse_u32_prefix(v);
+        } else if kw_eq(kw, b"Height") {
+            let (v, _) = next_word(rest);
+            comp.height = parse_u32_prefix(v);
+        } else if kw_eq(kw, b"Fps") {
+            let (v, _) = next_word(rest);
+            comp.fps = parse_u32_prefix(v);
+        } else if kw_eq(kw, b"Duration") {
+            let (v, _) = next_word(rest);
+            comp.duration_ms = parse_u32_prefix(v);
+        } else if kw_eq(kw, b"Output") {
+            let (v, _) = next_word(rest);
+            let mut ov: Vec<u8> = Vec::new();
+            let mut i: usize = 0;
+            while i < v.len() {
+                ov.push(v[i]);
+                i = i + 1;
+            }
+            comp.output = ov;
+        } else if kw_eq(kw, b"Background") {
+            let (style, r2) = next_word(rest);
+            if kw_eq(style, b"Linear") {
+                comp.bg_kind = BgKind::LinearGradient;
+                let (c1, r3) = next_word(r2);
+                comp.bg_top = parse_hex_color(c1, 27);
+                let (c2, r4) = next_word(r3);
+                let (c3, _) = next_word(r4);
+                if c3.len() > 0 {
+                    comp.bg_mid = parse_hex_color(c2, 27);
+                    comp.bg_bot = parse_hex_color(c3, 11);
+                } else {
+                    comp.bg_mid = comp.bg_top;
+                    comp.bg_bot = parse_hex_color(c2, 11);
+                }
+                comp.bg_accent = comp.bg_top;
+            } else if kw_eq(style, b"Radial") {
+                comp.bg_kind = BgKind::RadialGradient;
+                let (c1, r3) = next_word(r2);
+                comp.bg_top = parse_hex_color(c1, 76);
+                let (c2, _) = next_word(r3);
+                comp.bg_bot = parse_hex_color(c2, 11);
+                comp.bg_mid = comp.bg_top;
+                comp.bg_accent = comp.bg_top;
+            } else {
+                comp.bg_kind = BgKind::Solid;
+                comp.bg_top = parse_hex_color(style, 15);
+                comp.bg_mid = comp.bg_top;
+                comp.bg_bot = comp.bg_top;
+            }
+        } else if kw_eq(kw, b"GradientBg") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::GradientBg, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"Card") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::Card, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"Title") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::Title, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"Subtitle") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::Subtitle, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"Badge") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::Badge, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"LowerThird") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::LowerThird, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"ProgressBar") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::ProgressBar, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"WaveBars") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::WaveBars, parse_u32_prefix(s), parse_u32_prefix(e));
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        } else if kw_eq(kw, b"Karaoke") {
+            let (rng, r2) = next_word(rest);
+            let (s, e) = split_range(rng);
+            let mut l: Layer = new_layer(LayerKind::Karaoke, parse_u32_prefix(s), parse_u32_prefix(e));
+            l.karaoke = true;
+            parse_layer_attrs(&mut l, r2);
+            comp.layers.push(l);
+        }
+        // else: unknown directive, ignore
+    }
+
+    if comp.width == 0 {
+        comp.width = 1280;
+    }
+    if comp.height == 0 {
+        comp.height = 720;
+    }
+    if comp.fps == 0 {
+        comp.fps = 30;
+    }
+    if comp.duration_ms == 0 {
+        comp.duration_ms = 4000;
+    }
+    if comp.output.len() == 0 {
+        comp.output = b"moviepy_rattle_demo.gif".to_vec();
+    }
+    comp
+}
+
+#[partial]
+fn new_layer(kind: LayerKind, start_ms: u32, end_ms: u32) -> Layer {
+    Layer {
+        kind: kind,
+        start_ms: start_ms,
+        end_ms: end_ms,
+        transition: Transition::Fade,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        scale: 1,
+        radius: 0,
+        thickness: 0,
+        text: Vec::new(),
+        color: crate::compositor::rgb(255, 255, 255),
+        accent_color: crate::compositor::rgb(76, 141, 255),
+        bg_color: crate::compositor::rgb(22, 27, 43),
+        karaoke: false,
+    }
+}
+
+// ===== TESTS =====
+
+#[test]
+fn test_parse_header_directives() {
+    let src: &[u8] = b"Width 1920\nHeight 1080\nFps 60\nDuration 8000\nOutput demo.gif\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.width == 1920);
+    assert!(c.height == 1080);
+    assert!(c.fps == 60);
+    assert!(c.duration_ms == 8000);
+}
+
+#[test]
+fn test_parse_background_linear() {
+    let src: &[u8] = b"Background Linear #101020 #281446 #0b0d16\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.bg_kind == BgKind::LinearGradient);
+    assert!(c.bg_top.r == 0x10);
+    assert!(c.bg_top.g == 0x10);
+    assert!(c.bg_top.b == 0x20);
+    assert!(c.bg_mid.r == 0x28);
+    assert!(c.bg_bot.b == 0x16);
+}
+
+#[test]
+fn test_parse_background_radial() {
+    let src: &[u8] = b"Background Radial #4c8dff #0b0d16\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.bg_kind == BgKind::RadialGradient);
+    assert!(c.bg_top.r == 0x4c);
+    assert!(c.bg_top.b == 0xff);
+}
+
+#[test]
+fn test_parse_layer_card_timing() {
+    let src: &[u8] = b"Card 500..3000 X 80 Y 80 W 520 H 280 Color #161b2b Radius 24 Thickness 3 Transition fade\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.layers.len() == 1);
+    let l: &Layer = &c.layers[0];
+    assert!(l.kind == LayerKind::Card);
+    assert!(l.start_ms == 500);
+    assert!(l.end_ms == 3000);
+    assert!(l.x == 80);
+    assert!(l.w == 520);
+    assert!(l.radius == 24);
+    assert!(l.thickness == 3);
+    assert!(l.transition == Transition::Fade);
+}
+
+#[test]
+fn test_parse_layer_title_text() {
+    let src: &[u8] = b"Title 0..2000 Text Hello World X 120 Y 120 Scale 3 Color #ffffff\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.layers.len() == 1);
+    let l: &Layer = &c.layers[0];
+    assert!(l.kind == LayerKind::Title);
+    assert!(l.text.len() == 5);
+    assert!(l.text[0] == b'H');
+    assert!(l.text[4] == b'o');
+    assert!(l.scale == 3);
+}
+
+#[test]
+fn test_parse_layer_wavebars() {
+    let src: &[u8] = b"WaveBars 0..500 X 0 Y 0 W 64 H 36 Accent #00ffcc\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.layers.len() == 1);
+    let l: &Layer = &c.layers[0];
+    assert!(l.kind == LayerKind::WaveBars);
+    assert!(l.accent_color.g == 0xff);
+}
+
+#[test]
+fn test_parse_comments_ignored() {
+    let src: &[u8] = b"# a comment\nWidth 320\n# another\nHeight 180\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.width == 320);
+    assert!(c.height == 180);
+}
+
+#[test]
+fn test_parse_lowerthird_subtitle() {
+    let src: &[u8] = b"LowerThird 0..2000 Text Karaoke Subtitle word-by-word X 40 Y 600\n";
+    let c: Composition = parse_comp(src);
+    assert!(c.layers.len() == 1);
+    let l: &Layer = &c.layers[0];
+    assert!(l.kind == LayerKind::LowerThird);
+    // text should contain a NUL separator
+    let mut has_nul: bool = false;
+    let mut i: usize = 0;
+    while i < l.text.len() {
+        if l.text[i] == 0 {
+            has_nul = true;
+        }
+        i = i + 1;
+    }
+    assert!(has_nul);
+}
+
+#[test]
+fn test_parse_defaults() {
+    let src: &[u8] = b"";
+    let c: Composition = parse_comp(src);
+    assert!(c.width == 1280);
+    assert!(c.height == 720);
+    assert!(c.fps == 30);
+    assert!(c.duration_ms == 4000);
+}

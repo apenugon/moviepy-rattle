@@ -1,0 +1,22 @@
+# Benchmark Reveal Card
+Width 1280
+Height 720
+Fps 24
+Duration 3000
+Output /tmp/demo_benchmark.gif
+Background Linear #042f2e #0f172a #020617
+
+Card 0..3000 X 80 Y 64 W 1120 H 592 Color #0f172a Accent #14b8a6 Radius 22 Thickness 3
+Badge 0..3000 Text "BENCHMARK TELEMETRY | 1280x720 RGBA" X 124 Y 104 Color #042f2e BgColor #2dd4bf Scale 2
+Title 0..3000 Text "DETERMINISTIC NATIVE COMPOSITING" X 124 Y 172 Color #f0fdfa Scale 4
+Subtitle 0..3000 Text "Porter-Duff alpha blending, BT.601 Y4M, PNG & LZW GIF in pure Rattle" X 124 Y 246 Color #99f6e4 Scale 2
+
+# Comparison bars
+Subtitle 0..3000 Text "moviepy-rattle (native verified ELF)" X 124 Y 316 Color #5eead4 Scale 2
+ProgressBar 0..3000 X 124 Y 354 W 920 H 32 Color #14b8a6 BgColor #1e293b Radius 10
+
+Subtitle 0..3000 Text "Pure Python pixel compositing loop" X 124 Y 414 Color #94a3b8 Scale 2
+ProgressBar 0..3000 X 124 Y 452 W 920 H 32 Color #f97316 BgColor #1e293b Radius 10
+
+WaveBars 0..3000 X 124 Y 520 W 420 H 88 Accent #2dd4bf
+LowerThird 0..3000 Text "maraca.dev Ecosystem" Subtitle "666+ Verified Seeds | 0 Axioms" X 580 Y 524 W 572 H 84 Color #f8fafc BgColor #132238 Accent #14b8a6

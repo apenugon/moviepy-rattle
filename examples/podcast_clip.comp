@@ -1,0 +1,18 @@
+# Podcast Audiogram Clip
+Width 1280
+Height 720
+Fps 24
+Duration 3000
+Output /tmp/demo_podcast.gif
+Background Linear #1e1b4b #312e81 #0f172a
+
+Card 0..3000 X 88 Y 68 W 1104 H 584 Color #111827 Accent #f59e0b Radius 24 Thickness 3
+Badge 0..3000 Text "EPISODE 42 | FORMAL METHODS WEEKLY" X 136 Y 112 Color #111827 BgColor #fbbf24 Scale 2
+Title 0..3000 Text "PROVING SOFTWARE TO MACHINE CODE" X 136 Y 180 Color #fef3c7 Scale 4
+Subtitle 0..3000 Text "How Rattle + AnTT verify memory safety and value-level contracts" X 136 Y 252 Color #d1d5db Scale 2
+
+# Large centered animated audio visualizer
+WaveBars 0..3000 X 136 Y 312 W 1008 H 152 Accent #f59e0b
+
+ProgressBar 0..3000 X 136 Y 494 W 1008 H 14 Color #fbbf24 BgColor #1f2937 Radius 7
+LowerThird 0..3000 Text "Host: Rattle Ecosystem Spotlight" Subtitle "Rendered locally in milliseconds via moviepy-rattle" X 136 Y 534 W 1008 H 84 Color #f9fafb BgColor #1f2937 Accent #f59e0b

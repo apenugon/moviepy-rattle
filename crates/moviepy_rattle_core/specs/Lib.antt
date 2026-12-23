@@ -1,0 +1,67 @@
+-- Copyright 2026 apenugon / maraca contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Value-level AnTT specifications for moviepy_rattle_core v0.1.0
+-- (premultiplied alpha, Porter-Duff source-over, canvas/frame guards,
+-- timeline clip arithmetic, easing curves, BT.601 luma, audio indexing).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, cond, false, true, ◌&&◌, ◌≡◌
+from native.Bool use leb, ltb
+from std.Bool use ◌||◌, not
+
+-- 1. Premultiply a channel by alpha: (c * a) / 255 (both inputs <= 255).
+abbrev pub rgba_premul_channel_spec : ℕ → ℕ → ℕ
+rgba_premul_channel_spec c a = (c * a) / 255
+
+-- 2. Porter-Duff source-over: (src_c * src_a + dst_c * (255 - src_a)) / 255.
+abbrev pub porter_duff_over_channel_spec : ℕ → ℕ → ℕ → ℕ
+porter_duff_over_channel_spec src_c src_a dst_c =
+  (src_c * src_a + dst_c * (255 - src_a)) / 255
+
+-- 3. True iff (w, h) is a valid 1080p..4K UHD canvas.
+abbrev pub canvas_dim_valid_spec : ℕ → ℕ → Bool
+canvas_dim_valid_spec w h =
+  leb 1 w && leb w 3840 && leb 1 h && leb h 2160
+
+-- 4. Exact RGBA byte count for a canvas: w * h * 4 (zero overflow at 4K).
+abbrev pub framebuffer_rgba_bytes_spec : ℕ → ℕ → ℕ
+framebuffer_rgba_bytes_spec w h = w * h * 4
+
+-- 5. Exact byte offset of pixel (x, y) in a row-major RGBA buffer of stride w.
+abbrev pub pixel_offset_rgba_spec : ℕ → ℕ → ℕ → ℕ
+pixel_offset_rgba_spec x y w = (y * w + x) * 4
+
+-- 6. True iff pixel (px, py) falls inside the axis-aligned rect (rx, ry, rw, rh).
+abbrev pub clip_rect_contains_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+clip_rect_contains_spec px py rx ry rw rh =
+  leb rx px && leb ry py && ltb px (rx + rw) && ltb py (ry + rh)
+
+-- 7. True iff fps is a sane playback rate [1..=120].
+abbrev pub fps_valid_spec : ℕ → Bool
+fps_valid_spec fps = leb 1 fps && leb fps 120
+
+-- 8. Frame count for a duration in milliseconds at fps: (duration_ms * fps) / 1000.
+abbrev pub frame_count_for_duration_spec : ℕ → ℕ → ℕ
+frame_count_for_duration_spec duration_ms fps = (duration_ms * fps) / 1000
+
+-- 9. True iff a clip is active at a given frame index (half-open interval).
+abbrev pub timeline_clip_active_spec : ℕ → ℕ → ℕ → Bool
+timeline_clip_active_spec frame start end_frame =
+  leb start frame && ltb frame end_frame
+
+-- 10. Fixed-point quadratic ease-out on the unit interval [0, 1000].
+abbrev pub ease_quad_out_milli_spec : ℕ → ℕ
+ease_quad_out_milli_spec t_milli =
+  let t = cond (ltb t_milli 1000) t_milli 1000 in
+  let inv = 1000 - t in
+  1000 - (inv * inv) / 1000
+
+-- 11. BT.601 luma of an RGB triple (all channels <= 255), fixed-point.
+abbrev pub rgb_to_y_bt601_spec : ℕ → ℕ → ℕ → ℕ
+rgb_to_y_bt601_spec r g b = (77 * r + 150 * g + 29 * b) / 256
+
+-- 12. Audio sample index for a given frame index at sample_rate / fps.
+abbrev pub audio_sample_index_for_frame_spec : ℕ → ℕ → ℕ → ℕ
+audio_sample_index_for_frame_spec frame sample_rate fps =
+  (frame * sample_rate) / fps

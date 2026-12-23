@@ -1,0 +1,28 @@
+# Product Launch 720p Promo Card
+Width 1280
+Height 720
+Fps 24
+Duration 3000
+Output docs/img/demo_launch.gif
+Background Linear #0d1117 #161b2e #0a0c14
+
+Card 0..3000 X 72 Y 56 W 1136 H 608 Color #131826 Accent #38bdf8 Radius 24 Thickness 3 Transition fade
+Badge 0..3000 Text "FORMALLY VERIFIED | RATTLE + ANTT" X 116 Y 96 Color #0b1120 BgColor #38bdf8 Scale 2
+Title 0..3000 Text "ZERO-DEPENDENCY MOTION GRAPHICS" X 116 Y 168 Color #f8fafc Scale 4 Transition ease_out
+Subtitle 0..3000 Text "231 KB static Linux binary. No FFmpeg. No Python. No Chromium." X 116 Y 248 Color #94a3b8 Scale 2 Transition fade
+
+Card 0..3000 X 116 Y 316 W 320 H 150 Color #1c2438 Accent #22c55e Radius 16 Thickness 2
+Title 0..3000 Text "231 KB" X 144 Y 344 Color #4ade80 Scale 4
+Subtitle 0..3000 Text "STATIC ELF BINARY" X 144 Y 414 Color #cbd5e1 Scale 2
+
+Card 0..3000 X 476 Y 316 W 320 H 150 Color #1c2438 Accent #38bdf8 Radius 16 Thickness 2
+Title 0..3000 Text "12 / 12" X 504 Y 344 Color #38bdf8 Scale 4
+Subtitle 0..3000 Text "FULL SPEC CORE" X 504 Y 414 Color #cbd5e1 Scale 2
+
+Card 0..3000 X 836 Y 316 W 328 H 150 Color #1c2438 Accent #a855f7 Radius 16 Thickness 2
+Title 0..3000 Text "0 DEPS" X 864 Y 344 Color #c084fc Scale 4
+Subtitle 0..3000 Text "PURE RATTLE CODE" X 864 Y 414 Color #cbd5e1 Scale 2
+
+ProgressBar 0..3000 X 116 Y 514 W 680 H 24 Color #38bdf8 BgColor #1e293b Radius 12
+WaveBars 0..3000 X 836 Y 494 W 328 H 64 Accent #38bdf8
+LowerThird 0..3000 Text "moviepy-rattle v0.1.0" Subtitle "maraca install moviepy_rattle | maraca.dev" X 116 Y 576 W 1048 H 64 Color #f8fafc BgColor #0f172a Accent #38bdf8

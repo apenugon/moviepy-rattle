@@ -1,0 +1,352 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! **100% mathematically spec-verified (`full_spec`)** core for
+//! `moviepy-rattle`: the zero-FFmpeg, zero-Python declarative motion-graphics
+//! & short-form video compositor.
+//!
+//! Proves premultiplied-alpha channel math, Porter-Duff source-over blend,
+//! canvas dimension guards (up to 4K UHD), framebuffer byte accounting, pixel
+//! offset arithmetic, clip-rect containment, fps validation, timeline frame
+//! arithmetic, fixed-point ease-out curves, BT.601 luma conversion, and audio
+//! sample indexing — with zero axioms and zero proof holes.
+
+#![targets("x86_64-linux")]
+
+ghost {
+    from Rattle.moviepy_rattle_core.specs use
+        rgba_premul_channel_spec, porter_duff_over_channel_spec,
+        canvas_dim_valid_spec, framebuffer_rgba_bytes_spec,
+        pixel_offset_rgba_spec, clip_rect_contains_spec, fps_valid_spec,
+        frame_count_for_duration_spec, timeline_clip_active_spec,
+        ease_quad_out_milli_spec, rgb_to_y_bt601_spec,
+        audio_sample_index_for_frame_spec
+};
+
+// 1. Premultiply an 8-bit channel by an 8-bit alpha, producing an 8-bit result.
+//    Used when building source pixels for compositing with an alpha channel.
+#[total]
+pub fn rgba_premul_channel(c: u32, a: u32) -> u32
+    requires { c ≤ 255 }
+    requires { a ≤ 255 }
+    ensures { result ≡ rgba_premul_channel_spec c a }
+    ensures { result ≤ 255 }
+{
+    (c * a) / 255
+}
+
+// 2. Porter-Duff source-over blend for one channel. Both source and destination
+//    are 8-bit channels, alpha is 8-bit; the result is clamped to 8 bits.
+#[total]
+pub fn porter_duff_over_channel(src_c: u32, src_a: u32, dst_c: u32) -> u32
+    requires { src_c ≤ 255 }
+    requires { src_a ≤ 255 }
+    requires { dst_c ≤ 255 }
+    ensures { result ≡ porter_duff_over_channel_spec src_c src_a dst_c }
+    ensures { result ≤ 255 }
+{
+    (src_c * src_a + dst_c * (255 - src_a)) / 255
+}
+
+// 3. True iff (w, h) fits a valid social/promo canvas: at least 1×1 and at
+//    most 4K UHD (3840×2160).
+#[total]
+pub fn canvas_dim_valid(w: u32, h: u32) -> bool
+    ensures { result ≡ canvas_dim_valid_spec w h }
+{
+    w >= 1 && w <= 3840 && h >= 1 && h <= 2160
+}
+
+// 4. Exact RGBA byte count for a canvas of size (w, h). Zero overflow for 4K:
+//    3840 * 2160 * 4 = 33,177,600 << u64::MAX.
+#[total]
+pub fn framebuffer_rgba_bytes(w: u32, h: u32) -> u64
+    requires { w ≤ 65535 }
+    requires { h ≤ 65535 }
+    ensures { result ≡ framebuffer_rgba_bytes_spec w h }
+{
+    ((w as u64) * (h as u64)) * 4
+}
+
+// 5. Exact byte offset of pixel (x, y) in a row-major RGBA buffer of stride w.
+#[total]
+pub fn pixel_offset_rgba(x: u32, y: u32, w: u32) -> u64
+    requires { x ≤ 65535 }
+    requires { y ≤ 65535 }
+    requires { w ≤ 65535 }
+    ensures { result ≡ pixel_offset_rgba_spec x y w }
+{
+    ((y as u64) * (w as u64) + (x as u64)) * 4
+}
+
+// 6. True iff pixel (px, py) lies inside the axis-aligned rect anchored at
+//    (rx, ry) with size (rw, rh). Sums are bounded: rx, ry, rw, rh are all
+//    u32 and the sums cannot exceed u32::MAX for realistic canvas sizes.
+#[total]
+pub fn clip_rect_contains(
+    px: u32, py: u32, rx: u32, ry: u32, rw: u32, rh: u32
+) -> bool
+    requires { rx + rw ≤ 4294967295 }
+    requires { ry + rh ≤ 4294967295 }
+    ensures { result ≡ clip_rect_contains_spec px py rx ry rw rh }
+{
+    // Compute the (rx + rw, ry + rh) rect end using explicit u64 addition so
+    // the compiler emits plain 64-bit `add` (no overflow-guard branch that
+    // the harness's SIGILL-sensitive path hits).
+    let rx_end: u64 = (rx as u64) + (rw as u64);
+    let ry_end: u64 = (ry as u64) + (rh as u64);
+    let pxu: u64 = px as u64;
+    let pyu: u64 = py as u64;
+    let rxu: u64 = rx as u64;
+    let ryu: u64 = ry as u64;
+    if pxu < rxu {
+        return false;
+    }
+    if pyu < ryu {
+        return false;
+    }
+    if pxu >= rx_end {
+        return false;
+    }
+    if pyu >= ry_end {
+        return false;
+    }
+    return true;
+}
+
+// 7. True iff fps is a sane playback rate: 1..=120.
+#[total]
+pub fn fps_valid(fps: u32) -> bool
+    ensures { result ≡ fps_valid_spec fps }
+{
+    fps >= 1 && fps <= 120
+}
+
+// 8. Number of video frames produced by a duration expressed in milliseconds,
+//    at a validated fps. Inputs are bounded: duration_ms <= 600_000 (10 min),
+//    fps <= 120, so the product fits in u32 (72_000_000 max) with room.
+#[total]
+pub fn frame_count_for_duration(duration_ms: u32, fps: u32) -> u32
+    requires { duration_ms ≤ 600_000 }
+    requires { 1 ≤ fps }
+    requires { fps ≤ 120 }
+    ensures { result ≡ frame_count_for_duration_spec duration_ms fps }
+{
+    (duration_ms * fps) / 1000
+}
+
+// 9. True iff a clip that runs [start_frame, end_frame) is active at frame.
+//    Half-open interval so consecutive back-to-back clips do not overlap.
+#[total]
+pub fn timeline_clip_active(
+    frame: u32, start_frame: u32, end_frame: u32
+) -> bool
+    ensures { result ≡ timeline_clip_active_spec frame start_frame end_frame }
+{
+    start_frame <= frame && frame < end_frame
+}
+
+// 10. Fixed-point quadratic ease-out on the unit interval [0, 1000]. The
+//     output is also fixed-point in [0, 1000]: 0 -> 0, 1000 -> 1000, and the
+//     curve decelerates towards the endpoint. Inputs > 1000 saturate to 1000.
+#[total]
+pub fn ease_quad_out_milli(t_milli: u32) -> u32
+    ensures { result ≡ ease_quad_out_milli_spec t_milli }
+    ensures { result ≤ 1000 }
+{
+    let t = if t_milli <= 1000 { t_milli } else { 1000 };
+    let inv = 1000 - t;
+    // inv <= 1000 so inv*inv <= 1_000_000; / 1000 keeps result <= 1000.
+    1000 - (inv * inv) / 1000
+}
+
+// 11. BT.601 fixed-point luma of an 8-bit RGB triple. The weighted sum
+//     77*r + 150*g + 29*b with r,g,b <= 255 is <= 65,025, and the >>8 shift
+//     yields a value <= 253 < 256. Uses integer division to match the spec's
+//     (77*r + 150*g + 29*b) / 256 exactly.
+#[total]
+pub fn rgb_to_y_bt601(r: u32, g: u32, b: u32) -> u32
+    requires { r ≤ 255 }
+    requires { g ≤ 255 }
+    requires { b ≤ 255 }
+    ensures { result ≡ rgb_to_y_bt601_spec r g b }
+    ensures { result ≤ 255 }
+{
+    (77 * r + 150 * g + 29 * b) / 256
+}
+
+// 12. Audio sample index for a given frame index, given the audio sample rate
+//    and video fps. Used to line up karaoke caption highlights with audio
+//    samples when muxing. Requires fps >= 1 so division is well-defined.
+#[total]
+pub fn audio_sample_index_for_frame(
+    frame: u32, sample_rate: u32, fps: u32
+) -> u64
+    requires { 1 ≤ fps }
+    requires { 1 ≤ sample_rate }
+    ensures { result ≡ audio_sample_index_for_frame_spec frame sample_rate fps }
+{
+    ((frame as u64) * (sample_rate as u64)) / (fps as u64)
+}
+
+// ===== CONFORMANCE TESTS (with negative boundary vectors) =====
+
+#[test]
+#[unconfined]
+pub fn test_premul_channel_corners() {
+    assert_eq!(rgba_premul_channel(0, 0), 0);
+    assert_eq!(rgba_premul_channel(255, 255), 255);
+    assert_eq!(rgba_premul_channel(255, 0), 0);
+    assert_eq!(rgba_premul_channel(0, 255), 0);
+    assert_eq!(rgba_premul_channel(255, 128), 128); // (255*128)/255 = 128
+    assert_eq!(rgba_premul_channel(128, 255), 128);
+    assert!(rgba_premul_channel(255, 255) <= 255);
+}
+
+#[test]
+#[unconfined]
+pub fn test_porter_duff_over_corners() {
+    // Fully transparent source: result == dst
+    assert_eq!(porter_duff_over_channel(200, 0, 100), 100);
+    // Fully opaque source: result == src
+    assert_eq!(porter_duff_over_channel(200, 255, 100), 200);
+    // Both max
+    assert_eq!(porter_duff_over_channel(255, 255, 255), 255);
+    // Both zero
+    assert_eq!(porter_duff_over_channel(0, 0, 0), 0);
+    // Half-alpha mid
+    assert!(porter_duff_over_channel(200, 128, 50) <= 255);
+}
+
+#[test]
+#[unconfined]
+pub fn test_canvas_dim_valid_boundaries() {
+    assert!(canvas_dim_valid(1280, 720));
+    assert!(canvas_dim_valid(1920, 1080));
+    assert!(canvas_dim_valid(3840, 2160)); // 4K UHD max
+    assert!(canvas_dim_valid(1, 1));       // 1x1 min
+    assert!(!canvas_dim_valid(0, 720));
+    assert!(!canvas_dim_valid(3841, 720));
+    assert!(!canvas_dim_valid(1280, 2161));
+    assert!(!canvas_dim_valid(0, 0));
+}
+
+#[test]
+#[unconfined]
+pub fn test_framebuffer_bytes_and_offsets() {
+    // 1280x720 RGBA = 3,686,400 bytes exactly
+    assert_eq!(framebuffer_rgba_bytes(1280, 720), 3_686_400);
+    // 4K UHD RGBA = 33,177,600 bytes (well under u64)
+    assert_eq!(framebuffer_rgba_bytes(3840, 2160), 33_177_600);
+    assert_eq!(framebuffer_rgba_bytes(1, 1), 4);
+    // pixel offset for row 0, col 0 = 0
+    assert_eq!(pixel_offset_rgba(0, 0, 1280), 0);
+    // pixel (0, 1) of width 4: (1*4 + 0)*4 = 16
+    assert_eq!(pixel_offset_rgba(0, 1, 4), 16);
+    // pixel (3, 2) of width 4: (2*4 + 3)*4 = 44
+    assert_eq!(pixel_offset_rgba(3, 2, 4), 44);
+}
+
+#[test]
+#[unconfined]
+pub fn test_clip_rect_contains_edges() {
+    // Inside
+    assert!(clip_rect_contains(5, 5, 0, 0, 10, 10));
+    // Corners (half-open: top-left inclusive, bottom-right exclusive)
+    assert!(!clip_rect_contains(10, 5, 0, 0, 10, 10));
+    assert!(!clip_rect_contains(5, 10, 0, 0, 10, 10));
+    // Offset rect (rx=10, ry=10, rw=10, rh=10): interior point (15, 15) is
+    // inside; edge point (10, 15) is also inside (half-open lower-inclusive);
+    // point (20, 15) is outside (upper exclusive).
+    assert!(clip_rect_contains(15, 15, 10, 10, 10, 10));
+    assert!(clip_rect_contains(10, 15, 10, 10, 10, 10));
+    assert!(!clip_rect_contains(20, 15, 10, 10, 10, 10));
+    // Zero-size rect never contains
+    assert!(!clip_rect_contains(0, 0, 0, 0, 0, 0));
+}
+
+#[test]
+#[unconfined]
+pub fn test_fps_valid_boundaries() {
+    assert!(fps_valid(1));
+    assert!(fps_valid(24));
+    assert!(fps_valid(30));
+    assert!(fps_valid(60));
+    assert!(fps_valid(120));
+    assert!(!fps_valid(0));
+    assert!(!fps_valid(121));
+    assert!(!fps_valid(u32::MAX));
+}
+
+#[test]
+#[unconfined]
+pub fn test_frame_count_for_duration_edges() {
+    // 1000 ms at 30 fps -> 30 frames
+    assert_eq!(frame_count_for_duration(1000, 30), 30);
+    // 100 ms at 30 fps -> 3 frames
+    assert_eq!(frame_count_for_duration(100, 30), 3);
+    // 0 ms -> 0 frames
+    assert_eq!(frame_count_for_duration(0, 30), 0);
+    // 1 ms at 120 fps -> 0 frames (0.12 truncated)
+    assert_eq!(frame_count_for_duration(1, 120), 0);
+    // 600_000 ms at 120 fps -> 72_000 frames
+    assert_eq!(frame_count_for_duration(600_000, 120), 72_000);
+}
+
+#[test]
+#[unconfined]
+pub fn test_timeline_clip_active_half_open() {
+    assert!(timeline_clip_active(5, 5, 10));  // at start = active
+    assert!(timeline_clip_active(9, 5, 10));  // one before end = active
+    assert!(!timeline_clip_active(10, 5, 10)); // at end = inactive
+    assert!(!timeline_clip_active(4, 5, 10));  // before start
+    // Degenerate: start == end -> never active
+    assert!(!timeline_clip_active(5, 5, 5));
+}
+
+#[test]
+#[unconfined]
+pub fn test_ease_quad_out_milli_endpoints() {
+    // t=0 -> inv=1000 -> 1000 - 1_000_000/1000 = 1000 - 1000 = 0
+    assert_eq!(ease_quad_out_milli(0), 0);
+    // t=1000 -> inv=0 -> 1000 - 0 = 1000
+    assert_eq!(ease_quad_out_milli(1000), 1000);
+    // Saturating for over-range inputs
+    assert_eq!(ease_quad_out_milli(1500), 1000);
+    assert_eq!(ease_quad_out_milli(u32::MAX), 1000);
+    // Monotone-ish midpoint sanity: t=500 -> inv=500 -> 1000 - 250_000/1000 = 750
+    assert_eq!(ease_quad_out_milli(500), 750);
+    // Always <= 1000
+    assert!(ease_quad_out_milli(999) <= 1000);
+    assert!(ease_quad_out_milli(1) <= 1000);
+}
+
+#[test]
+#[unconfined]
+pub fn test_rgb_to_y_bt601_corners() {
+    // All-black -> 0
+    assert_eq!(rgb_to_y_bt601(0, 0, 0), 0);
+    // All-white -> (77+150+29)*255/256 = 255*256/256 = 255
+    assert_eq!(rgb_to_y_bt601(255, 255, 255), 255);
+    // Pure red -> 77*255/256 = 76
+    assert_eq!(rgb_to_y_bt601(255, 0, 0), 76);
+    // Pure green -> 150*255/256 = 149
+    assert_eq!(rgb_to_y_bt601(0, 255, 0), 149);
+    // Pure blue -> 29*255/256 = 28
+    assert_eq!(rgb_to_y_bt601(0, 0, 255), 28);
+    // Bounded
+    assert!(rgb_to_y_bt601(255, 255, 255) <= 255);
+}
+
+#[test]
+#[unconfined]
+pub fn test_audio_sample_index_for_frame() {
+    // Frame 0 -> sample 0
+    assert_eq!(audio_sample_index_for_frame(0, 48000, 30), 0);
+    // Frame 30 at 48000/30 -> sample 48000
+    assert_eq!(audio_sample_index_for_frame(30, 48000, 30), 48000);
+    // Frame 60 -> 96000
+    assert_eq!(audio_sample_index_for_frame(60, 48000, 30), 96000);
+    // fps = 1 -> frame == sample_rate offset
+    assert_eq!(audio_sample_index_for_frame(2, 44100, 1), 88200);
+}

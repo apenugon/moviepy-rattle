@@ -1,0 +1,691 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `moviepy_rattle` 0.1.0 — Zero-FFmpeg, zero-Python, formally verified
+//! declarative motion-graphics & short-form video compositor. Renders 1080p
+//! social clips, promo videos, karaoke captions, lower-thirds, PiP cards,
+//! and animated GIFs from a plain-text `.comp` timeline. All pixel math goes
+//! through the verified `moviepy_rattle_core` guards; all encoders are pure
+//! Rattle (no libpng, no libavcodec, no Pillow, no NumPy).
+
+#![targets("x86_64-linux")]
+
+mod compositor;
+mod font8x16;
+mod gif;
+mod parser;
+mod png;
+mod util;
+mod y4m;
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::string::String;
+use std::time::Instant;
+use std::vec::Vec;
+
+use moviepy_rattle_core::{
+    canvas_dim_valid, ease_quad_out_milli,
+    fps_valid, frame_count_for_duration, timeline_clip_active,
+};
+
+use crate::compositor::{
+    blit_glyph, blit_text, blit_text_with_pill, draw_progress_bar, draw_shadow, draw_wave_bars,
+    fb_blend, fb_new, fb_set, fill_rect, fill_rect_alpha, fill_rounded_rect,
+    render_gradient_diagonal, render_gradient_radial, render_gradient_vertical, rgb,
+    stroke_rounded_rect, Fb, Rgb,
+};
+use crate::gif::encode_gif;
+use crate::parser::{
+    parse_comp, BgKind, Composition, Layer, LayerKind, Transition,
+};
+use crate::png::encode_png;
+use crate::util::{
+    clamp_usize_to_u32, eq_bytes, push_bytes, push_u32, push_u64, slice_safe,
+};
+use crate::y4m::encode_y4m;
+
+#[partial]
+#[unconfined]
+fn print_help() {
+    let msg = b"moviepy_rattle 0.1.0 - Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics compositor (Rattle + AnTT)\n\n\
+USAGE:\n\
+  moviepy_rattle <script.comp> [-o out.y4m|out.gif|out.png] [--keyframe OUT.png] [--keyframe-ms N] [--bench N] [--check] [--help]\n\n\
+EXAMPLES:\n\
+  moviepy_rattle examples/product_launch.comp\n\
+  moviepy_rattle demo.comp --keyframe frame.png --keyframe-ms 2000\n\
+  moviepy_rattle demo.comp -o demo.gif\n\
+  moviepy_rattle demo.comp --bench 20\n\
+  moviepy_rattle demo.comp --check\n\n\
+.comp DIRECTIVES:\n\
+  Width <px> | Height <px> | Fps <fps> | Duration <ms> | Output <file>\n\
+  Background Solid <#rrggbb>\n\
+  Background Linear <#rrggbb> <#rrggbb> [<#rrggbb>]\n\
+  Background Radial <#rrggbb> <#rrggbb>\n\n\
+  <LayerKind> <start_ms>..<end_ms> [attrs...]\n\
+    LayerKinds: GradientBg, Card, Title, Subtitle, Badge, LowerThird, ProgressBar, WaveBars\n\
+    Attrs: Text, Subtitle, X, Y, W, H, Color, BgColor, Accent, Scale, Radius, Thickness, Transition, Karaoke\n";
+    let mut out = io::stdout();
+    let _ = out.write_all(msg);
+}
+
+/// Compute a per-layer local progress (0..1000) from (frame_ms, start, end)
+/// with the chosen transition applied. Returns 0 when the layer is inactive,
+/// 1000 when fully visible.
+#[partial]
+fn layer_alpha_milli(frame_ms: u32, start: u32, end: u32, tr: Transition) -> u32 {
+    if !timeline_clip_active(frame_ms, start, end) {
+        return 0;
+    }
+    let span = if end > start { end - start } else { 1 };
+    let elapsed = frame_ms.saturating_sub(start);
+    let fade_ms = if span > 500 { 500 } else { span / 2 };
+    if fade_ms == 0 {
+        return 1000;
+    }
+    match tr {
+        Transition::None => 1000,
+        Transition::Fade => {
+            if elapsed < fade_ms {
+                (elapsed.saturating_mul(1000)) / fade_ms
+            } else {
+                1000
+            }
+        }
+        Transition::Slide => {
+            if elapsed < fade_ms {
+                (elapsed.saturating_mul(1000)) / fade_ms
+            } else {
+                1000
+            }
+        }
+        Transition::EaseOut => {
+            if elapsed < fade_ms {
+                let t = (elapsed.saturating_mul(1000)) / fade_ms;
+                ease_quad_out_milli(t)
+            } else {
+                1000
+            }
+        }
+    }
+}
+
+/// Render one full frame of the composition at time `frame_ms`.
+#[partial]
+fn render_frame(comp: &Composition, frame_ms: u32) -> Fb {
+    let w = comp.width as usize;
+    let h = comp.height as usize;
+    let mut fb = fb_new(w, h);
+
+    // Background.
+    match comp.bg_kind {
+        BgKind::Solid => {
+            fill_rect(&mut fb, 0, 0, w, h, comp.bg_top);
+        }
+        BgKind::LinearGradient => {
+            render_gradient_diagonal(&mut fb, comp.bg_top, comp.bg_accent, comp.bg_bot);
+        }
+        BgKind::RadialGradient => {
+            render_gradient_radial(&mut fb, w / 2, h / 2, comp.bg_top, comp.bg_bot);
+        }
+    }
+
+    // Layers in declaration order.
+    let mut i: usize = 0;
+    while i < comp.layers.len() {
+        render_layer(&mut fb, &comp.layers[i], frame_ms, w, h);
+        i = i + 1;
+    }
+
+    fb
+}
+
+/// Render a single layer with its transition applied.
+#[partial]
+fn render_layer(fb: &mut Fb, l: &Layer, frame_ms: u32, canvas_w: usize, canvas_h: usize) {
+    let alpha_milli = layer_alpha_milli(frame_ms, l.start_ms, l.end_ms, l.transition);
+    if alpha_milli == 0 {
+        return;
+    }
+    // Slide offset: layer slides in from left over the fade window.
+    let span = if l.end_ms > l.start_ms { l.end_ms - l.start_ms } else { 1 };
+    let fade_ms = if span > 500 { 500 } else { span / 2 };
+    let elapsed = frame_ms.saturating_sub(l.start_ms);
+    let slide_offset = match l.transition {
+        Transition::Slide => {
+            if fade_ms > 0 && elapsed < fade_ms {
+                let remaining = fade_ms.saturating_sub(elapsed);
+                let denom = if fade_ms > 0 { fade_ms } else { 1 };
+                let off = ((remaining as usize).saturating_mul(40)) / (denom as usize);
+                // clamp offset to sensible bounds
+                if off > canvas_w { canvas_w } else { off }
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+
+    let layer_alpha = ((alpha_milli as u32).saturating_mul(255u32)) / 1000u32;
+    let layer_alpha_u8 = if layer_alpha > 255 { 255 } else { layer_alpha as u8 };
+
+    match l.kind {
+        LayerKind::GradientBg => {
+            render_gradient_diagonal(
+                fb,
+                l.bg_color,
+                l.accent_color,
+                l.color,
+            );
+        }
+        LayerKind::Card => {
+            let cx = (l.x as usize).saturating_sub(slide_offset);
+            let cy = l.y as usize;
+            let cw = l.w as usize;
+            let ch = l.h as usize;
+            let rad = l.radius as usize;
+            draw_shadow(fb, cx, cy, cw, ch, rad);
+            fill_rounded_rect(fb, cx, cy, cw, ch, rad, l.bg_color, layer_alpha_u8);
+            // Border with accent
+            let border = l.thickness as usize;
+            if border > 0 {
+                // Draw the outer stroke by painting a slightly larger rect
+                // with accent color, then the inner fill on top (already done).
+                fill_rounded_rect(fb, cx.saturating_sub(border), cy.saturating_sub(border), cw.saturating_add(border.saturating_mul(2)), ch.saturating_add(border.saturating_mul(2)), rad.saturating_add(border), l.accent_color, layer_alpha_u8);
+                fill_rounded_rect(fb, cx, cy, cw, ch, rad, l.bg_color, layer_alpha_u8);
+            }
+        }
+        LayerKind::Title => {
+            let tx = (l.x as usize).saturating_sub(slide_offset);
+            let ty = l.y as usize;
+            let scale = if l.scale == 0 { 1 } else if l.scale > 6 { 6 } else { l.scale as usize };
+            if l.text.len() > 0 {
+                blit_text(fb, tx, ty, l.text.as_slice(), scale, l.color, Option::None);
+            }
+        }
+        LayerKind::Subtitle => {
+            let tx = (l.x as usize).saturating_sub(slide_offset);
+            let ty = l.y as usize;
+            let scale = if l.scale == 0 { 1 } else if l.scale > 4 { 4 } else { l.scale as usize };
+            if l.text.len() > 0 {
+                blit_text(fb, tx, ty, l.text.as_slice(), scale, l.color, Option::None);
+            }
+        }
+        LayerKind::Badge => {
+            let tx = (l.x as usize).saturating_sub(slide_offset);
+            let ty = l.y as usize;
+            let scale = if l.scale == 0 { 1 } else if l.scale > 4 { 4 } else { l.scale as usize };
+            if l.text.len() > 0 {
+                blit_text_with_pill(fb, tx, ty, l.text.as_slice(), scale, l.color, l.bg_color, layer_alpha_u8);
+            }
+        }
+        LayerKind::LowerThird => {
+            // Broadcast-style: accent bar + title (before NUL) + subtitle (after NUL).
+            let tx = (l.x as usize).saturating_sub(slide_offset);
+            let ty = l.y as usize;
+            let bar_w = 6;
+            let bar_h = 96;
+            let card_w = if l.w > 0 { l.w as usize } else { canvas_w.saturating_sub(tx) };
+            let card_h = bar_h;
+            // Card fill (semi-transparent dark)
+            fill_rounded_rect(fb, tx, ty, card_w, card_h, 12, l.bg_color, layer_alpha_u8);
+            // Accent bar on the left
+            fill_rect(fb, tx, ty, bar_w, bar_h, l.accent_color);
+            // Title (before NUL in text) and subtitle (after NUL)
+            let title_len = find_first_nul(l.text.as_slice());
+            let title = slice_safe(l.text.as_slice(), 0, title_len);
+            let subtitle = if title_len < l.text.len() {
+                slice_safe(l.text.as_slice(), title_len.saturating_add(1), l.text.len())
+            } else {
+                slice_safe(l.text.as_slice(), 0, 0)
+            };
+            if title.len() > 0 {
+                blit_text(fb, tx.saturating_add(20), ty.saturating_add(18), title, 3, l.color, Option::None);
+            }
+            if subtitle.len() > 0 {
+                blit_text(fb, tx.saturating_add(20), ty.saturating_add(60), subtitle, 2, l.accent_color, Option::None);
+            }
+        }
+        LayerKind::ProgressBar => {
+            let px = (l.x as usize).saturating_sub(slide_offset);
+            let py = l.y as usize;
+            let pw = l.w as usize;
+            let ph = l.h as usize;
+            let span_ms = if l.end_ms > l.start_ms { l.end_ms - l.start_ms } else { 1 };
+            let elapsed = frame_ms.saturating_sub(l.start_ms);
+            let fraction = ((elapsed as u64).saturating_mul(1000u64)).saturating_div(span_ms as u64);
+            let fraction_milli = if fraction > 1000 { 1000 } else { fraction as u32 };
+            let track = Rgb { r: 30, g: 30, b: 45 };
+            draw_progress_bar(fb, px, py, pw, ph, fraction_milli, track, l.accent_color, if ph / 2 > 2 { ph / 2 } else { 2 });
+        }
+        LayerKind::WaveBars => {
+            let wx = (l.x as usize).saturating_sub(slide_offset);
+            let wy = l.y as usize;
+            let ww = if l.w > 0 { l.w as usize } else { canvas_w.saturating_sub(wx) };
+            let wh = if l.h > 0 { l.h as usize } else { 100 };
+            let bar_count = if ww > 40 { ww / 16 } else { 4 };
+            let frame_idx = (frame_ms / 33).saturating_mul(7);
+            draw_wave_bars(fb, wx, wy, ww, wh, bar_count, frame_idx, l.accent_color, 4);
+        }
+        LayerKind::Unknown => {}
+        LayerKind::Karaoke => {
+            let tx = (l.x as usize).saturating_sub(slide_offset);
+            let ty = l.y as usize;
+            let scale = if l.scale == 0 { 1 } else if l.scale > 4 { 4 } else { l.scale as usize };
+            if l.text.len() > 0 {
+                blit_text(fb, tx, ty, l.text.as_slice(), scale, l.color, Option::None);
+            }
+        }
+    }
+}
+
+#[partial]
+fn find_first_nul(s: &[u8]) -> usize {
+    let mut i: usize = 0;
+    while i < s.len() {
+        if s[i] == 0 {
+            return i;
+        }
+        i = i + 1;
+    }
+    s.len()
+}
+
+/// Detect output format from filename extension.
+#[partial]
+fn output_kind(path: &[u8]) -> u32 {
+    let mut i: usize = 0;
+    // find last '.'
+    let mut last_dot: usize = path.len();
+    while i < path.len() {
+        if path[i] == b'.' {
+            last_dot = i;
+        }
+        i = i + 1;
+    }
+    if last_dot >= path.len() {
+        return 0;
+    }
+    let ext = slice_safe(path, last_dot + 1, path.len());
+    if eq_bytes(ext, b"gif") {
+        return 1;
+    }
+    if eq_bytes(ext, b"png") {
+        return 2;
+    }
+    if eq_bytes(ext, b"y4m") {
+        return 3;
+    }
+    0
+}
+
+#[partial]
+#[unconfined]
+fn main() -> ExitCode {
+    let mut argv: Vec<Vec<u8>> = Vec::new();
+    let mut it = env::args();
+    while let Some(b) = it.next_bytes() {
+        argv.push(b.to_vec());
+    }
+
+    let mut input_path: Option<Vec<u8>> = None;
+    let mut output_override: Option<Vec<u8>> = None;
+    let mut keyframe: Option<Vec<u8>> = None;
+    let mut keyframe_ms: u32 = 0;
+    let mut bench_iters: u32 = 0;
+    let mut check_only: bool = false;
+
+    let mut i: usize = 1;
+    while i < argv.len() {
+        let arg = argv[i].as_slice();
+        if eq_bytes(arg, b"-h") || eq_bytes(arg, b"--help") {
+            print_help();
+            return ExitCode::SUCCESS;
+        } else if eq_bytes(arg, b"-V") || eq_bytes(arg, b"--version") {
+            let mut out = io::stdout();
+            let _ = out.write_all(b"moviepy_rattle 0.1.0 (Rattle + AnTT verified static ELF)\n");
+            return ExitCode::SUCCESS;
+        } else if (eq_bytes(arg, b"-o") || eq_bytes(arg, b"--output")) && i + 1 < argv.len() {
+            i = i + 1;
+            output_override = Some(argv[i].clone());
+        } else if eq_bytes(arg, b"--keyframe") && i + 1 < argv.len() {
+            i = i + 1;
+            keyframe = Some(argv[i].clone());
+        } else if eq_bytes(arg, b"--keyframe-ms") && i + 1 < argv.len() {
+            i = i + 1;
+            let nxt = argv[i].clone();
+            keyframe_ms = crate::util::parse_u32_prefix(nxt.as_slice());
+        } else if eq_bytes(arg, b"--bench") {
+            if i + 1 < argv.len() {
+                let nxt = argv[i + 1].clone();
+                let n = crate::util::parse_u32_prefix(nxt.as_slice());
+                bench_iters = if n > 0 { n } else { 1 };
+                i = i + 1;
+            } else {
+                bench_iters = 1;
+            }
+        } else if eq_bytes(arg, b"--check") {
+            check_only = true;
+        } else if arg.len() > 0 && arg[0] != b'-' {
+            input_path = Some(argv[i].clone());
+        }
+        i = i + 1;
+    }
+
+    match input_path {
+        Option::None => {
+            print_help();
+            return ExitCode::FAILURE;
+        }
+        Option::Some(ref p) => {}
+    }
+
+    let script: Vec<u8> = match input_path {
+        Option::Some(ref p) => match String::from_utf8(p.clone()) {
+            Ok(ps) => match fs::read(ps) {
+                Ok(b) => b,
+                Err(_) => {
+                    let mut err = io::stderr();
+                    let _ = err.write_all(b"moviepy_rattle: error reading .comp file\n");
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(_) => {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"moviepy_rattle: invalid utf-8 input path\n");
+                return ExitCode::FAILURE;
+            }
+        },
+        Option::None => Vec::new(),
+    };
+
+    let mut comp = parse_comp(script.as_slice());
+    match output_override {
+        Option::Some(ref o) => comp.output = o.clone(),
+        Option::None => {}
+    }
+
+    // Check mode: parse only, print summary.
+    if check_only {
+        let mut msg: Vec<u8> = Vec::new();
+        push_bytes(&mut msg, b"moviepy_rattle: --check OK | ");
+        push_u32(&mut msg, comp.width);
+        push_bytes(&mut msg, b"x");
+        push_u32(&mut msg, comp.height);
+        push_bytes(&mut msg, b" @ ");
+        push_u32(&mut msg, comp.fps);
+        push_bytes(&mut msg, b"fps | ");
+        push_u32(&mut msg, comp.duration_ms);
+        push_bytes(&mut msg, b"ms | ");
+        push_u32(&mut msg, clamp_usize_to_u32(comp.layers.len()));
+        push_bytes(&mut msg, b" layers | output=");
+        push_bytes(&mut msg, comp.output.as_slice());
+        push_bytes(&mut msg, b"\n");
+        let mut out = io::stdout();
+        let _ = out.write_all(msg.as_slice());
+        return ExitCode::SUCCESS;
+    }
+
+    // Bench mode: repeatedly render frames.
+    if bench_iters > 0 {
+        let start = Instant::now();
+        let dur_c = if comp.duration_ms > 600000 { 600000 } else { comp.duration_ms };
+        let fps_c = if comp.fps < 1 { 1 } else if comp.fps > 120 { 120 } else { comp.fps };
+        let total_frames = frame_count_for_duration(dur_c, fps_c);
+        let mut last_bytes: usize = 0;
+        let mut k: u32 = 0;
+        while k < bench_iters {
+            let mut idx: u32 = 0;
+            while idx < total_frames {
+                let fps_d = if comp.fps > 0 { comp.fps } else { 1 };
+                let frame_ms = (idx.saturating_mul(1000)) / fps_d;
+                let _fb = render_frame(&comp, frame_ms);
+                idx = idx.saturating_add(1);
+            }
+            last_bytes = if total_frames > 0 { total_frames as usize } else { 0 };
+            k = k + 1;
+        }
+        let nanos_val = start.elapsed().as_nanos();
+        let max_u64: u128 = 18446744073709551615;
+        let elapsed_ns: u64 = if nanos_val < max_u64 { nanos_val as u64 } else { 18446744073709551615 };
+        let per_iter_us = (elapsed_ns / 1000) / (bench_iters as u64);
+        let per_frame_us = if last_bytes > 0 { (elapsed_ns / 1000) / (bench_iters as u64) / (last_bytes as u64) } else { 0 };
+        let mut report: Vec<u8> = Vec::new();
+        push_bytes(&mut report, b"moviepy_rattle bench: ");
+        push_u32(&mut report, bench_iters);
+        push_bytes(&mut report, b" iterations | ");
+        push_u64(&mut report, per_iter_us);
+        push_bytes(&mut report, b" us/iter | ");
+        push_u64(&mut report, per_frame_us);
+        push_bytes(&mut report, b" us/frame | frames=");
+        push_u64(&mut report, last_bytes as u64);
+        push_bytes(&mut report, b"\n");
+        let mut out = io::stdout();
+        let _ = out.write_all(report.as_slice());
+        return ExitCode::SUCCESS;
+    }
+
+    // Normal render.
+    if !canvas_dim_valid(comp.width, comp.height) {
+        let mut err = io::stderr();
+        let _ = err.write_all(b"moviepy_rattle: invalid canvas dimensions\n");
+        return ExitCode::FAILURE;
+    }
+    if !fps_valid(comp.fps) {
+        comp.fps = 30;
+    }
+
+    let dur_c2 = if comp.duration_ms > 600000 { 600000 } else { comp.duration_ms };
+    let fps_c2 = if comp.fps < 1 { 1 } else if comp.fps > 120 { 120 } else { comp.fps };
+    let total_frames = frame_count_for_duration(dur_c2, fps_c2);
+    if total_frames == 0 {
+        let mut err = io::stderr();
+        let _ = err.write_all(b"moviepy_rattle: composition produced 0 frames\n");
+        return ExitCode::FAILURE;
+    }
+
+    // Keyframe PNG: render at keyframe_ms and write.
+    match keyframe {
+        Option::Some(ref kp) => {
+            let kf_ms = if keyframe_ms == 0 {
+                // Default: middle of the composition
+                comp.duration_ms / 2
+            } else {
+                keyframe_ms
+            };
+            let fb = render_frame(&comp, kf_ms);
+            let png = encode_png(&fb);
+            match String::from_utf8(kp.clone()) {
+                Ok(ps) => match fs::write(ps, png.as_slice()) {
+                    Ok(()) => {
+                        let mut msg: Vec<u8> = Vec::new();
+                        push_bytes(&mut msg, b"moviepy_rattle: wrote keyframe ");
+                        push_bytes(&mut msg, kp.as_slice());
+                        push_bytes(&mut msg, b" (");
+                        push_u32(&mut msg, if png.len() < 4294967295 { png.len() as u32 } else { 4294967295 });
+                        push_bytes(&mut msg, b" bytes @ ");
+                        push_u32(&mut msg, kf_ms);
+                        push_bytes(&mut msg, b"ms)\n");
+                        let mut out = io::stdout();
+                        let _ = out.write_all(msg.as_slice());
+                    }
+                    Err(_) => {
+                        let mut err = io::stderr();
+                        let _ = err.write_all(b"moviepy_rattle: error writing keyframe png\n");
+                    }
+                },
+                Err(_) => {
+                    let mut err = io::stderr();
+                    let _ = err.write_all(b"moviepy_rattle: invalid keyframe path\n");
+                }
+            }
+        }
+        Option::None => {}
+    }
+
+    // Output.
+    let out_kind = output_kind(comp.output.as_slice());
+    let frame_delay_ms = if comp.fps > 0 { 1000 / comp.fps } else { 33 };
+
+    match out_kind {
+        1 => {
+            // GIF: render all frames (capped at 300 for reasonable size) and encode.
+            let max_frames = if total_frames > 300 { 300 } else { total_frames };
+            let mut frames_buf: Vec<Fb> = Vec::new();
+            let mut idx: u32 = 0;
+            while idx < max_frames {
+                let fps_d = if comp.fps > 0 { comp.fps } else { 1 };
+                let frame_ms = (idx.saturating_mul(1000)) / fps_d;
+                frames_buf.push(render_frame(&comp, frame_ms));
+                idx = idx.saturating_add(1);
+            }
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut r: usize = 0;
+            while r < frames_buf.len() {
+                refs.push(&frames_buf[r]);
+                r = r + 1;
+            }
+            let gif = encode_gif(refs.as_slice(), comp.width as usize, comp.height as usize, frame_delay_ms, true);
+            write_output(comp.output.as_slice(), gif.as_slice())
+        }
+        2 => {
+            // PNG (final frame).
+            let mid_ms = comp.duration_ms / 2;
+            let fb = render_frame(&comp, mid_ms);
+            let png = encode_png(&fb);
+            write_output(comp.output.as_slice(), png.as_slice())
+        }
+        3 => {
+            // Y4M: cap at 900 frames (30 s at 30 fps) to keep file sizes sane.
+            let max_frames = if total_frames > 900 { 900 } else { total_frames };
+            let mut frames_buf: Vec<Fb> = Vec::new();
+            let mut idx: u32 = 0;
+            while idx < max_frames {
+                let fps_d = if comp.fps > 0 { comp.fps } else { 1 };
+                let frame_ms = (idx.saturating_mul(1000)) / fps_d;
+                frames_buf.push(render_frame(&comp, frame_ms));
+                idx = idx.saturating_add(1);
+            }
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut r: usize = 0;
+            while r < frames_buf.len() {
+                refs.push(&frames_buf[r]);
+                r = r + 1;
+            }
+            let y4m = encode_y4m(refs.as_slice(), comp.width as usize, comp.height as usize, comp.fps);
+            write_output(comp.output.as_slice(), y4m.as_slice())
+        }
+        _ => {
+            // Default: GIF.
+            let max_frames = if total_frames > 300 { 300 } else { total_frames };
+            let mut frames_buf: Vec<Fb> = Vec::new();
+            let mut idx: u32 = 0;
+            while idx < max_frames {
+                let fps_d = if comp.fps > 0 { comp.fps } else { 1 };
+                let frame_ms = (idx.saturating_mul(1000)) / fps_d;
+                frames_buf.push(render_frame(&comp, frame_ms));
+                idx = idx.saturating_add(1);
+            }
+            let mut refs: Vec<&Fb> = Vec::new();
+            let mut r: usize = 0;
+            while r < frames_buf.len() {
+                refs.push(&frames_buf[r]);
+                r = r + 1;
+            }
+            let gif = encode_gif(refs.as_slice(), comp.width as usize, comp.height as usize, frame_delay_ms, true);
+            write_output(comp.output.as_slice(), gif.as_slice())
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+fn write_output(path: &[u8], data: &[u8]) -> ExitCode {
+    match String::from_utf8(path.to_vec()) {
+        Ok(ps) => match fs::write(ps, data) {
+            Ok(()) => {
+                let mut msg: Vec<u8> = Vec::new();
+                push_bytes(&mut msg, b"moviepy_rattle: wrote ");
+                push_u32(&mut msg, if data.len() < 4294967295 { data.len() as u32 } else { 4294967295 });
+                push_bytes(&mut msg, b" bytes -> ");
+                push_bytes(&mut msg, path);
+                push_bytes(&mut msg, b"\n");
+                let mut out = io::stdout();
+                let _ = out.write_all(msg.as_slice());
+                ExitCode::SUCCESS
+            }
+            Err(_) => {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"moviepy_rattle: error writing output file\n");
+                ExitCode::FAILURE
+            }
+        },
+        Err(_) => {
+            let mut err = io::stderr();
+            let _ = err.write_all(b"moviepy_rattle: invalid utf-8 output path\n");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+// ===== END-TO-END TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_end_to_end_png_render() {
+    let script = b"Width 128\nHeight 72\nFps 24\nDuration 2000\nOutput demo.y4m\nBackground Linear #101020 #281446\nTitle 0..2000 Text Hi X 20 Y 20 Scale 2\n";
+    let comp = parse_comp(script);
+    assert!(comp.width == 128);
+    let fb = render_frame(&comp, 500);
+    assert_eq!(fb.width, 128);
+    let png = encode_png(&fb);
+    assert!(png.len() > 20);
+    assert_eq!(png[1], b'P');
+    assert_eq!(png[2], b'N');
+    assert_eq!(png[3], b'G');
+}
+
+#[test]
+#[unconfined]
+pub fn test_end_to_end_gif_render() {
+    let script = b"Width 64\nHeight 36\nFps 20\nDuration 500\nOutput demo.gif\nWaveBars 0..500 X 0 Y 0 W 64 H 36 Color #00ffcc\n";
+    let comp = parse_comp(script);
+    let mut frames_buf: Vec<Fb> = Vec::new();
+    let mut idx: u32 = 0;
+    while idx < 5 {
+        let fps_d = if comp.fps > 0 { comp.fps } else { 1 };
+        let frame_ms = (idx * 1000) / fps_d;
+        frames_buf.push(render_frame(&comp, frame_ms));
+        idx = idx.saturating_add(1);
+    }
+    let mut refs: Vec<&Fb> = Vec::new();
+    let mut i: usize = 0;
+    while i < frames_buf.len() {
+        refs.push(&frames_buf[i]);
+        i = i + 1;
+    }
+    let gif = encode_gif(refs.as_slice(), comp.width as usize, comp.height as usize, 50, true);
+    assert!(gif.len() > 13);
+    assert_eq!(gif[0], b'G');
+    assert_eq!(gif[1], b'I');
+    assert_eq!(gif[gif.len() - 1], 0x3b);
+}
+
+#[test]
+#[unconfined]
+pub fn test_end_to_end_y4m_render() {
+    let script = b"Width 32\nHeight 32\nFps 30\nDuration 200\nOutput demo.y4m\nCard 0..200 X 4 Y 4 W 24 H 24 Color #ff2d55 Radius 4\n";
+    let comp = parse_comp(script);
+    let mut frames_buf: Vec<Fb> = Vec::new();
+    frames_buf.push(render_frame(&comp, 0));
+    frames_buf.push(render_frame(&comp, 100));
+    let mut refs: Vec<&Fb> = Vec::new();
+    refs.push(&frames_buf[0]);
+    refs.push(&frames_buf[1]);
+    let y4m = encode_y4m(refs.as_slice(), 32, 32, 30);
+    assert!(y4m.len() > 10);
+    assert_eq!(y4m[0], b'Y');
+    assert_eq!(y4m[1], b'U');
+}

@@ -1,0 +1,10 @@
+[seed]
+name = "moviepy_rattle_core"
+version = "0.1.0"
+edition = "2026"
+description = "Formally verified core for moviepy-rattle (zero-FFmpeg, zero-Python declarative motion-graphics compositor): premultiplied-alpha channel math, Porter-Duff source-over blend, canvas/frame guards, clip containment, fps/duration validation, timeline frame arithmetic, ease-out fixed-point curve, BT.601 luma, and audio sample indexing."
+license = "Apache-2.0"
+repository = "https://github.com/apenugon/moviepy-rattle"
+keywords = ["video", "motion-graphics", "compositor", "verified", "alpha", "timeline"]
+
+[dependencies]

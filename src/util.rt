@@ -1,0 +1,315 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tiny byte-buffer, slicing, number-formatting and string helpers shared by
+//! every `moviepy_rattle` module. All total, allocation-light, bounds-checked.
+
+use std::vec::Vec;
+
+/// Push a whole byte slice.
+#[partial]
+pub fn push_bytes(out: &mut Vec<u8>, src: &[u8]) {
+    let mut i: usize = 0;
+    while i < src.len() {
+        out.push(src[i]);
+        i = i + 1;
+    }
+}
+
+/// Push a decimal number from u32.
+#[partial]
+pub fn push_u32(out: &mut Vec<u8>, mut n: u32) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut tmp: [u8; 10] = [0; 10];
+    let mut i: usize = 0;
+    while n > 0 && i < 10 {
+        tmp[i] = b'0' + (n % 10) as u8;
+        n = n / 10;
+        i = i + 1;
+    }
+    while i > 0 {
+        i = i - 1;
+        if i < tmp.len() {
+            out.push(tmp[i]);
+        }
+    }
+}
+
+/// Push a decimal number from u64.
+#[partial]
+pub fn push_u64(out: &mut Vec<u8>, mut n: u64) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut tmp: [u8; 20] = [0; 20];
+    let mut i: usize = 0;
+    while n > 0 && i < 20 {
+        tmp[i] = b'0' + (n % 10) as u8;
+        n = n / 10;
+        i = i + 1;
+    }
+    while i > 0 {
+        i = i - 1;
+        if i < tmp.len() {
+            out.push(tmp[i]);
+        }
+    }
+}
+
+/// Push a little-endian u16 (2 bytes) — used by GIF delay & LZW fields.
+#[partial]
+pub fn push_u16_le(out: &mut Vec<u8>, n: u32) {
+    out.push((n & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+}
+
+/// Push a big-endian u32 (4 bytes) — PNG chunk headers, sizes.
+#[partial]
+pub fn push_u32_be(out: &mut Vec<u8>, n: u32) {
+    out.push(((n >> 24) & 0xff) as u8);
+    out.push(((n >> 16) & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+    out.push((n & 0xff) as u8);
+}
+
+/// Exact byte equality.
+#[partial]
+pub fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && eq_slice(a, b)
+}
+
+#[partial]
+fn eq_slice(a: &[u8], b: &[u8]) -> bool {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// ASCII-case-insensitive equality.
+#[partial]
+pub fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if to_lower(a[i]) != to_lower(b[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+/// Lowercase one ASCII byte.
+#[partial]
+pub fn to_lower(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+/// Trim ASCII whitespace from both ends; returns a subslice (no allocation).
+#[partial]
+pub fn trim_bytes(b: &[u8]) -> &[u8] {
+    let mut start: usize = 0;
+    while start < b.len() && is_space(b[start]) {
+        start = start + 1;
+    }
+    let mut end: usize = b.len();
+    while end > start && end - 1 < b.len() && is_space(b[end - 1]) {
+        end = end - 1;
+    }
+    let s = if start <= b.len() { start } else { b.len() };
+    let e = if end <= b.len() && end >= s { end } else { b.len() };
+    b.split_at(s).1.split_at(e - s).0
+}
+
+#[partial]
+fn is_space(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == 11 || b == 12
+}
+
+/// Safe subslice: empty slice when start/end are out of range or inverted.
+#[partial]
+pub fn slice_safe(b: &[u8], start: usize, end: usize) -> &[u8] {
+    if start >= b.len() {
+        return b.split_at(b.len()).1;
+    }
+    let e = if end > b.len() || end <= start { b.len() } else { end };
+    b.split_at(start).1.split_at(e - start).0
+}
+
+/// Parse an ASCII decimal number, stopping at the first non-digit.
+#[partial]
+pub fn parse_u32_prefix(b: &[u8]) -> u32 {
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c >= b'0' && c <= b'9' {
+            acc = acc.saturating_mul(10).saturating_add((c - b'0') as u32);
+        } else {
+            break;
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+/// Extract a double-quoted string body (handles `\"`, `\\`, `\n`, `\t`).
+/// Returns (content, rest_after_quote).
+#[partial]
+pub fn parse_quoted(b: &[u8]) -> (Vec<u8>, &[u8]) {
+    let mut i: usize = 0;
+    while i < b.len() && is_space(b[i]) {
+        i = i + 1;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if i < b.len() && b[i] == b'"' {
+        i = i + 1;
+        while i < b.len() && b[i] != b'"' {
+            if b[i] == b'\\' && i + 1 < b.len() {
+                let n = b[i + 1];
+                if n == b'n' {
+                    out.push(b'\n');
+                    i = i + 2;
+                } else if n == b't' {
+                    out.push(b'\t');
+                    i = i + 2;
+                } else {
+                    out.push(n);
+                    i = i + 2;
+                }
+            } else {
+                out.push(b[i]);
+                i = i + 1;
+            }
+        }
+        if i < b.len() {
+            i = i + 1; // closing quote
+        }
+    }
+    (out, b.split_at(if i > b.len() { b.len() } else { i }).1)
+}
+
+/// Find the first line ending (LF) starting at `from`; returns (line, rest).
+#[partial]
+pub fn take_line(b: &[u8], from: usize) -> (&[u8], &[u8]) {
+    if from >= b.len() {
+        return (b.split_at(b.len()).1, b.split_at(b.len()).1);
+    }
+    let rest = b.split_at(from).1;
+    let mut i: usize = 0;
+    while i < rest.len() && rest[i] != b'\n' && rest[i] != b'\r' {
+        i = i + 1;
+    }
+    let i = if i <= rest.len() { i } else { rest.len() };
+    let line = rest.split_at(i).0;
+    let mut skip = i;
+    if skip < rest.len() && rest[skip] == b'\r' {
+        skip = skip + 1;
+    }
+    if skip < rest.len() && rest[skip] == b'\n' {
+        skip = skip + 1;
+    }
+    let skip = if skip <= rest.len() { skip } else { rest.len() };
+    (line, rest.split_at(skip).1)
+}
+
+/// Skip whitespace (space, tab, CR, LF) and `# comment` lines. Returns rest.
+#[partial]
+pub fn skip_ws_and_comments(b: &[u8]) -> &[u8] {
+    let mut rest = b;
+    let mut progress = true;
+    while progress {
+        progress = false;
+        // trim leading whitespace
+        let mut i: usize = 0;
+        while i < rest.len() && is_space(rest[i]) {
+            i = i + 1;
+        }
+        if i > 0 {
+            rest = rest.split_at(if i <= rest.len() { i } else { rest.len() }).1;
+            progress = true;
+        }
+        // strip line comment
+        if rest.len() > 0 && rest[0] == b'#' {
+            let (_, r) = take_line(rest, 0);
+            rest = r;
+            progress = true;
+        }
+    }
+    rest
+}
+
+/// Split a byte slice at the first byte of `sep` (single ASCII char).
+/// Returns (before, after_sep_or_empty).
+#[partial]
+pub fn split_at_byte(b: &[u8], sep: u8) -> (&[u8], &[u8]) {
+    let mut i: usize = 0;
+    while i < b.len() {
+        if b[i] == sep {
+            return (b.split_at(i).0, b.split_at(i + 1).1);
+        }
+        i = i + 1;
+    }
+    (b, b.split_at(b.len()).1)
+}
+
+/// Split a byte slice at the first whitespace character.
+/// Returns (before, after_leading_whitespace).
+#[partial]
+pub fn split_first_word(b: &[u8]) -> (&[u8], &[u8]) {
+    let mut i: usize = 0;
+    while i < b.len() && !is_space(b[i]) {
+        i = i + 1;
+    }
+    let mid = if i > b.len() { b.len() } else { i };
+    (b.split_at(mid).0, trim_bytes(b.split_at(mid).1))
+}
+
+/// Split on the `..` (two dots) range separator used by clip timing.
+#[partial]
+pub fn split_range(b: &[u8]) -> (&[u8], &[u8]) {
+    let mut i: usize = 0;
+    while i.saturating_add(1) < b.len() {
+        let inext = i.saturating_add(1);
+        if b[i] == b'.' && b[inext] == b'.' {
+            let i2 = i.saturating_add(2);
+            let i2c = if i2 > b.len() { b.len() } else { i2 };
+            return (b.split_at(i).0, b.split_at(i2c).1);
+        }
+        i = i + 1;
+    }
+    (b, b.split_at(b.len()).1)
+}
+
+/// Clamp a u32 into a u16 (values >= 65536 saturate to u16::MAX).
+#[total]
+pub fn clamp_u32_to_u16(x: u32) -> u16 {
+    if x >= 65536 { u16::MAX } else { x as u16 }
+}
+
+/// Clamp a usize into a u32 (values >= 2^32 saturate to u32::MAX).
+#[total]
+pub fn clamp_usize_to_u32(x: usize) -> u32 {
+    if x > (u32::MAX as usize) { u32::MAX } else { x as u32 }
+}
+
+/// Clamp a u32 into a u8 (values >= 256 saturate to 255).
+#[total]
+pub fn clamp_u32_to_u8(x: u32) -> u8 {
+    if x >= 256 { 255 } else { x as u8 }
+}

@@ -1,0 +1,15 @@
+# Word-by-word Karaoke Social Clip
+Width 1280
+Height 720
+Fps 24
+Duration 3000
+Output /tmp/demo_karaoke.gif
+Background Radial #2e1065 #09090b
+
+Card 0..3000 X 96 Y 80 W 1088 H 560 Color #141222 Accent #f43f5e Radius 28 Thickness 3
+Badge 0..3000 Text "KARAOKE CAPTIONS | LIVE COMPOSITOR" X 144 Y 124 Color #ffffff BgColor #e11d48 Scale 2
+
+Karaoke 0..3000 Text "Every pixel, alpha blend, and clip rect proved safe" X 144 Y 250 W 992 Color #f8fafc Accent #fde047 Scale 2
+
+ProgressBar 0..3000 X 144 Y 430 W 992 H 18 Color #f43f5e BgColor #27273a Radius 9
+LowerThird 0..3000 Text "Proved Core: moviepy_rattle_core" Subtitle "12/12 ONE-LINER Couplet | 16/16 Proof Mutants Killed" X 144 Y 490 W 992 H 84 Color #f8fafc BgColor #1e1b2e Accent #fde047

@@ -1,0 +1,118 @@
+// Copyright 2026 apenugon / maraca contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Uncompressed `YUV4MPEG2` (`.y4m`, 4:2:0 BT.601) stream encoder. The result
+//! is a plain-text-header + raw planar-frame data blob that is pipeable
+//! directly into `ffmpeg` or `mpv` with zero dependencies. This is the
+//! "lossless interchange" output of `moviepy-rattle`.
+
+use std::vec::Vec;
+
+use crate::compositor::{fb_to_yuv_planes, Fb};
+use crate::util::push_u32;
+
+/// Build the YUV4MPEG2 header line.
+#[partial]
+pub fn build_header(width: u32, height: u32, fps: u32) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_bytes_local(&mut out, b"YUV4MPEG2 ");
+    // WxH
+    push_u32(&mut out, width);
+    out.push(b' ');
+    push_u32(&mut out, height);
+    out.push(b' ');
+    // 420 = 4:2:0 chroma subsampling (MPEG-2 style: half both axes, no co-siting)
+    push_bytes_local(&mut out, b"420 ");
+    // A<fps> = progressive, no interlace
+    push_bytes_local(&mut out, b"A");
+    push_u32(&mut out, fps);
+    // Ip = progressive
+    push_bytes_local(&mut out, b" Ip\n");
+    // BT.601 colorimetry (SMPTE 170M)
+    push_bytes_local(&mut out, b"C601\n");
+    // Comment
+    push_bytes_local(&mut out, b"Cmoviepy-rattle\n");
+    out
+}
+
+/// Encode a full Y4M stream: header + one `FRAME` marker followed by Y, U, V
+/// plane bytes per frame.
+#[partial]
+pub fn encode_y4m(frames: &[&Fb], width: usize, height: usize, fps: u32) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let w32 = if width > 4294967295 { 4294967295 } else { width as u32 };
+    let h32 = if height > 4294967295 { 4294967295 } else { height as u32 };
+    push_bytes_local(&mut out, build_header(w32, h32, fps).as_slice());
+
+    let mut i: usize = 0;
+    while i < frames.len() {
+        let fb = frames[i];
+        push_bytes_local(&mut out, b"FRAME\n");
+        let (y, u, v) = fb_to_yuv_planes(fb);
+        push_bytes_local(&mut out, y.as_slice());
+        push_bytes_local(&mut out, u.as_slice());
+        push_bytes_local(&mut out, v.as_slice());
+        i = i + 1;
+    }
+    out
+}
+
+#[partial]
+fn push_bytes_local(out: &mut Vec<u8>, src: &[u8]) {
+    let mut i: usize = 0;
+    while i < src.len() {
+        out.push(src[i]);
+        i = i + 1;
+    }
+}
+
+// ===== TESTS =====
+
+#[test]
+#[unconfined]
+pub fn test_y4m_header_format() {
+    let h = build_header(640, 480, 30);
+    // First 10 bytes should be "YUV4MPEG2 "
+    assert!(h.len() >= 10);
+    assert_eq!(h[0], b'Y');
+    assert_eq!(h[1], b'U');
+    assert_eq!(h[2], b'V');
+    assert_eq!(h[3], b'4');
+    assert_eq!(h[4], b'M');
+    assert_eq!(h[5], b'P');
+    assert_eq!(h[6], b'E');
+    assert_eq!(h[7], b'G');
+    assert_eq!(h[8], b'2');
+    assert_eq!(h[9], b' ');
+    // Should contain "420 " marker
+    let mut found = false;
+    let mut i: usize = 0;
+    while i.saturating_add(4) <= h.len() {
+        if h[i] == b'4' && h[i + 1] == b'2' && h[i + 2] == b'0' && h[i + 3] == b' ' {
+            found = true;
+        }
+        i = i + 1;
+    }
+    assert!(found);
+}
+
+#[test]
+#[unconfined]
+pub fn test_y4m_frame_marker_present() {
+    use crate::compositor::{fb_new, fill_rect, rgb};
+    let mut fb = fb_new(4, 4);
+    fill_rect(&mut fb, 0, 0, 4, 4, rgb(255, 0, 0));
+    let frames = [&fb];
+    let y4m = encode_y4m(frames.as_slice(), 4, 4, 30);
+    // Header + FRAME marker + 4*4 + 2*2 + 2*2 = header + 24
+    assert!(y4m.len() > 10);
+    let mut found_frame = false;
+    let mut i: usize = 0;
+    while i.saturating_add(6) <= y4m.len() {
+        if y4m[i] == b'F' && y4m[i + 1] == b'R' && y4m[i + 2] == b'A' && y4m[i + 3] == b'M' && y4m[i + 4] == b'E' && y4m[i + 5] == b'\n' {
+            found_frame = true;
+        }
+        i = i + 1;
+    }
+    assert!(found_frame);
+}
