@@ -1,6 +1,6 @@
 # moviepy-rattle
 
-**Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics & short-form video compositor** in one **231 KB** statically linked x86-64 Linux binary written in [Rattle](https://github.com/anthropics/rattle) + AnTT.
+**Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics & short-form video compositor + native MCP server** in one static x86-64 Linux binary written in [Rattle](https://github.com/rattle-foundation/rattle) + AnTT.
 
 Turn declarative `.comp` timeline scripts into **1280×720 / 1080p / 4K RGBA motion graphics** — multi-stop gradients, anti-aliased SDF rounded cards with drop shadows, pill badges, crisp bitmap typography, karaoke captions, broadcast lower-thirds, progress bars, and animated audio waveforms — exporting directly to **PNG keyframes, animated GIF89a (LZW), and standard `YUV4MPEG2` (`.y4m`) video streams** at **69 FPS (`14.5 ms/frame`)** with zero Python, Pillow, MoviePy, Chromium, or FFmpeg required.
 
@@ -26,13 +26,28 @@ Every frame below was composited and encoded directly by `./moviepy_rattle` with
 
 ## Install & Quickstart
 
-### Option 1: Prebuilt Static Linux Binary (231 KB, zero dependencies)
+### Option 1: Prebuilt Static Linux Binary (zero dependencies)
 
 ```bash
-curl -fsSL https://github.com/apenugon/moviepy-rattle/releases/download/v0.1.0/moviepy-rattle-x86_64-linux -o moviepy-rattle
+curl -fsSL https://github.com/apenugon/moviepy-rattle/releases/latest/download/moviepy-rattle-x86_64-linux -o moviepy-rattle
 chmod +x moviepy-rattle
 ./moviepy-rattle examples/product_launch.comp --keyframe out.png --keyframe-ms 2200
 ./moviepy-rattle examples/product_launch.comp -o launch.y4m
+```
+
+### Use as a Native MCP Server (`--mcp`, zero FFmpeg / Python / Node)
+
+`moviepy-rattle --mcp` speaks newline-delimited JSON-RPC 2.0 over stdio (MCP `2024-11-05` / `2025-03-26`) and exposes `render_composition` (`.png`, `.gif`, `.y4m` + optional keyframe PNG) and `validate_composition`:
+
+```json
+{
+  "mcpServers": {
+    "moviepy-rattle": {
+      "command": "/path/to/moviepy-rattle-x86_64-linux",
+      "args": ["--mcp"]
+    }
+  }
+}
 ```
 
 ### Option 2: Install from Source via `maraca`
@@ -73,8 +88,8 @@ See [PROOFS.md](PROOFS.md) for the complete trust boundary:
   - **Couplet uniqueness:** `12/12 ONE-LINER` (`0` loose, `0` impossible) via `notrabbits/rattle-couplet`
   - **Proof mutation testing:** `16/16` local mutants killed (`100.0%`)
   - Proves premultiplied RGBA (`rgba_premul_channel`), Porter-Duff source-over (`porter_duff_over_channel`), 4K canvas & framebuffer offset math (`canvas_dim_valid`, `framebuffer_rgba_bytes`, `pixel_offset_rgba`), clip containment (`clip_rect_contains`), FPS/duration/timeline window math, fixed-point quadratic ease-out (`ease_quad_out_milli`), BT.601 luma (`rgb_to_y_bt601`), and audio sample indexing (`audio_sample_index_for_frame`).
-- **Root `moviepy_rattle` binary (`proved = true`, 0 axioms, 0 holes, 25/25 tests):**
-  - Formally proved memory-safe, bounds-safe, and free of undefined behavior across `.comp` parsing, RGBA compositing, SDF anti-aliasing, typography blitting, and PNG/GIF89a/YUV4MPEG2 encoding.
+- **Root `moviepy_rattle` binary (`proved = true`, 0 axioms, 0 holes, 26/26 tests):**
+  - Formally proved memory-safe, bounds-safe, and free of undefined behavior across `.comp` parsing, RGBA compositing, SDF anti-aliasing, typography blitting, PNG/GIF89a/YUV4MPEG2 encoding, and JSON-RPC 2.0 MCP server handling.
   - Visual aesthetics and OS filesystem IO (`#[unconfined]`) are outside the AnTT kernel and verified by tests + visual inspection of rendered PNGs.
 
 ---

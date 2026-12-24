@@ -29,16 +29,16 @@ Verified on [`maraca.dev/#/seeds/moviepy_rattle_core`](https://maraca.dev/#/seed
 11. `rgb_to_y_bt601(r, g, b)` — exact BT.601 luma `(77 * r + 150 * g + 29 * b) >> 8 <= 255`.
 12. `audio_sample_index_for_frame(frame, sample_rate, fps)` — exact `(frame * sample_rate) / fps` sync index.
 
-## 2. Root Binary: `moviepy_rattle` (`memory_safe_io`, `proved = true`, `25` tests passing)
+## 2. Root Binary: `moviepy_rattle` (`memory_safe_io`, `proved = true`, `26` tests passing)
 
-Verified on [`maraca.dev/#/seeds/moviepy_rattle`](https://maraca.dev/#/seeds/moviepy_rattle) (`memory_safe_io`, `0` axioms, `0` proof holes, `0` `unsafe` blocks, `25` tests passing, `19` `#[unconfined]` IO/CLI/test entrypoints):
+Verified on [`maraca.dev/#/seeds/moviepy_rattle`](https://maraca.dev/#/seeds/moviepy_rattle) (`memory_safe_io`, `0` axioms, `0` proof holes, `0` `unsafe` blocks, `26` tests passing including `mcp::test_moviepy_mcp_protocol`):
 
-- **Proved by Rattle + AnTT:** Every module (`src/parser.rt`, `src/compositor.rt`, `src/font8x16.rt`, `src/png.rt`, `src/gif.rt`, `src/y4m.rt`, `src/util.rt`, `src/main.rt`) builds with `require_proved = true`, statically proving all framebuffer offsets, SDF rounded-rect blends, LZW hash-table indexing, YUV420 plane writes, and PNG CRC/Adler loops memory-safe, bounds-safe, and free of integer overflow.
+- **Proved by Rattle + AnTT:** Every module (`src/parser.rt`, `src/compositor.rt`, `src/font8x16.rt`, `src/png.rt`, `src/gif.rt`, `src/y4m.rt`, `src/util.rt`, `src/mcp.rt`, `src/main.rt`) builds with `require_proved = true`, statically proving all framebuffer offsets, SDF rounded-rect blends, LZW hash-table indexing, YUV420 plane writes, PNG CRC/Adler loops, and JSON-RPC 2.0 MCP parsing memory-safe, bounds-safe, and free of integer overflow.
 
 ## 3. Outside the AnTT Proof Kernel (Tested / Unconfined Scope)
 
-- OS filesystem writes and CLI argument handling (`#[unconfined]` in `src/main.rt`).
+- OS filesystem writes, CLI argument handling, and JSON-RPC 2.0 stdio transport (`#[unconfined]` in `src/main.rt` and `src/mcp.rt`).
 - Artistic layout/typography quality (verified by rendering and visually inspecting all 4 1280×720 PNG keyframes in `docs/img/`).
-- Full third-party decoder equivalence beyond the 25 unit tests and CI `.comp` smoke checks.
+- Full third-party decoder equivalence beyond the 26 unit tests and CI `.comp` + `--mcp` smoke checks.
 
 All proofs hold under [Rattle's documented threat model](https://github.com/rattle-foundation/rattle/blob/main/rattle/docs/THREAT_MODEL.md).

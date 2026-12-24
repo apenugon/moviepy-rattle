@@ -32,10 +32,11 @@ jobs:
           chmod +x moviepy-rattle-x86_64-linux
           sha256sum moviepy-rattle-x86_64-linux | tee SHA256SUMS.txt
 
-      - name: Smoke-test CLI
+      - name: Smoke-test CLI and --mcp stdio server
         run: |
           ./moviepy-rattle-x86_64-linux --version
           ./moviepy-rattle-x86_64-linux examples/product_launch.comp --check
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | ./moviepy-rattle-x86_64-linux --mcp | grep -q "render_composition"
 
       - name: Publish GitHub Release with build provenance
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,6 +54,6 @@ jobs:
             echo "- **Verification & Trust Boundary:** See [\`PROOFS.md\`](https://github.com/apenugon/moviepy-rattle/blob/${TAG}/PROOFS.md)"
           } > release-notes.md
           gh release create "$TAG" moviepy-rattle-x86_64-linux SHA256SUMS.txt \
-            --title "moviepy-rattle ${TAG} — CI-Built Static ELF" \
+            --title "moviepy-rattle ${TAG} — CI-Built Static ELF + MCP Server" \
             --notes-file release-notes.md \
             || gh release upload "$TAG" moviepy-rattle-x86_64-linux SHA256SUMS.txt --clobber
