@@ -1,0 +1,58 @@
+name: Release Static Binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+
+      - name: Install maraca CLI and pinned Rattle 0.1.0 toolchain
+        run: |
+          curl -fsSL https://maraca.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          maraca --version
+          maraca toolchain install 0.1.0
+
+      - name: Run proofs, unit tests, and locked native build
+        run: |
+          maraca test --locked
+          maraca build --locked
+          cp target/maraca/moviepy_rattle moviepy-rattle-x86_64-linux
+          chmod +x moviepy-rattle-x86_64-linux
+          sha256sum moviepy-rattle-x86_64-linux | tee SHA256SUMS.txt
+
+      - name: Smoke-test CLI
+        run: |
+          ./moviepy-rattle-x86_64-linux --version
+          ./moviepy-rattle-x86_64-linux examples/product_launch.comp --check
+
+      - name: Publish GitHub Release with build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          SHA="$(awk '{print $1}' SHA256SUMS.txt)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "Built directly from tagged commit \`${GITHUB_SHA}\` in GitHub Actions (${RUN_URL}) with pinned Rattle \`0.1.0\` and \`maraca.lock\`."
+            echo ""
+            echo "- **Binary:** \`moviepy-rattle-x86_64-linux\` (zero-dependency static x86-64 Linux ELF)"
+            echo "- **SHA-256:** \`${SHA}\`"
+            echo "- **Verification & Trust Boundary:** See [\`PROOFS.md\`](https://github.com/apenugon/moviepy-rattle/blob/${TAG}/PROOFS.md)"
+          } > release-notes.md
+          gh release create "$TAG" moviepy-rattle-x86_64-linux SHA256SUMS.txt \
+            --title "moviepy-rattle ${TAG} — CI-Built Static ELF" \
+            --notes-file release-notes.md \
+            || gh release upload "$TAG" moviepy-rattle-x86_64-linux SHA256SUMS.txt --clobber
