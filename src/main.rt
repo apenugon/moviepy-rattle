@@ -1,7 +1,7 @@
 // Copyright 2026 apenugon / maraca contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `moviepy_rattle` 0.1.0 — Zero-FFmpeg, zero-Python, formally verified
+//! `moviepy_rattle` 0.1.1 — Zero-FFmpeg, zero-Python, formally verified
 //! declarative motion-graphics & short-form video compositor. Renders 1080p
 //! social clips, promo videos, karaoke captions, lower-thirds, PiP cards,
 //! and animated GIFs from a plain-text `.comp` timeline. All pixel math goes
@@ -50,7 +50,7 @@ use crate::y4m::encode_y4m;
 #[partial]
 #[unconfined]
 fn print_help() {
-    let msg = b"moviepy_rattle 0.1.0 - Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics compositor (Rattle + AnTT)\n\n\
+    let msg = b"moviepy_rattle 0.1.1 - Zero-FFmpeg, zero-Python, formally verified declarative motion-graphics compositor (Rattle + AnTT)\n\n\
 USAGE:\n\
   moviepy_rattle <script.comp> [-o out.y4m|out.gif|out.png] [--keyframe OUT.png] [--keyframe-ms N] [--bench N] [--check] [--help]\n\n\
 EXAMPLES:\n\
@@ -345,7 +345,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         } else if eq_bytes(arg, b"-V") || eq_bytes(arg, b"--version") {
             let mut out = io::stdout();
-            let _ = out.write_all(b"moviepy_rattle 0.1.0 (Rattle + AnTT verified static ELF)\n");
+            let _ = out.write_all(b"moviepy_rattle 0.1.1 (Rattle + AnTT verified static ELF)\n");
             return ExitCode::SUCCESS;
         } else if (eq_bytes(arg, b"-o") || eq_bytes(arg, b"--output")) && i + 1 < argv.len() {
             i = i + 1;

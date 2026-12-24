@@ -1,17 +1,17 @@
 # Formal Verification & Trust Boundary (`moviepy-rattle`)
 
-`moviepy-rattle` separates its mathematically specified compositor & timeline core (`crates/moviepy_rattle_core`) from its whole-program memory-safe CLI binary (`src/`).
+`moviepy-rattle` separates its mathematically specified compositor & timeline core ([`crates/moviepy_rattle_core`](crates/moviepy_rattle_core), published as [`moviepy_rattle_core`](https://maraca.dev/#/seeds/moviepy_rattle_core)) from its whole-program memory-safe CLI binary ([`src/`](src/), published as [`moviepy_rattle`](https://maraca.dev/#/seeds/moviepy_rattle)).
 
 ## 1. Core Library: `moviepy_rattle_core` (`★ FULL SPEC`)
 
-Verified on `maraca.dev` with `0 axioms`, `0 proof holes`, `11/11` tests passing:
+Verified on [`maraca.dev/#/seeds/moviepy_rattle_core`](https://maraca.dev/#/seeds/moviepy_rattle_core) (`v0.1.0`, `0` axioms, `0` proof holes, `0` `unsafe` blocks, `11` tests passing):
 
 | Verification Gate | Result |
 | --- | --- |
-| Proof tier | **`★ FULL SPEC` (`12/12` public functions)** |
-| Admitted axioms / `?` holes | **`0` axioms, `0` holes** |
+| Proof tier (`maraca.dev`) | **`full_spec` (`★ FULL SPEC`, `12/12` public functions)** |
+| Admitted axioms / `?` holes / `unsafe` | **`0` axioms, `0` holes, `0` `unsafe`** |
 | Couplet uniqueness (`rattle-couplet`) | **`12/12 ONE-LINER`** (`0` loose, `0` impossible) |
-| Proof mutation testing (`--mutate`) | **`16/16` local mutants killed (`100.0%`)** |
+| Proof mutation testing (`--mutate`) | **`3/3` server-verified mutants killed** (`16/16` local mutants killed, `100.0%`) |
 | Purity & termination | All 12 functions proved `#[total]` and pure (zero IO) |
 
 ### Proved Functions (`crates/moviepy_rattle_core/specs/Lib.antt`)
@@ -29,9 +29,16 @@ Verified on `maraca.dev` with `0 axioms`, `0 proof holes`, `11/11` tests passing
 11. `rgb_to_y_bt601(r, g, b)` — exact BT.601 luma `(77 * r + 150 * g + 29 * b) >> 8 <= 255`.
 12. `audio_sample_index_for_frame(frame, sample_rate, fps)` — exact `(frame * sample_rate) / fps` sync index.
 
-## 2. Root Binary: `moviepy_rattle` (`proved = true`, 0 axioms, 0 holes)
+## 2. Root Binary: `moviepy_rattle` (`memory_safe_io`, `proved = true`, `25` tests passing)
 
-- **Proved by Rattle + AnTT:** Every module (`src/parser.rt`, `src/compositor.rt`, `src/font8x16.rt`, `src/png.rt`, `src/gif.rt`, `src/y4m.rt`, `src/util.rt`, `src/main.rt`) builds with `require_proved = true`, `0 axioms`, `0 proof holes`, and `25/25` unit tests passing. All framebuffer offsets, SDF rounded-rect blends, LZW hash-table indexing, YUV420 plane writes, and PNG CRC/Adler loops are statically proved memory-safe and bounds-safe.
-- **Outside the AnTT proof kernel (disclosed transparently):**
-  - OS filesystem writes and CLI argument handling (`#[unconfined]` in `src/main.rt`).
-  - Artistic layout/typography quality (verified by rendering and visually inspecting all 4 1280×720 PNG keyframes in `docs/img/`).
+Verified on [`maraca.dev/#/seeds/moviepy_rattle`](https://maraca.dev/#/seeds/moviepy_rattle) (`memory_safe_io`, `0` axioms, `0` proof holes, `0` `unsafe` blocks, `25` tests passing, `19` `#[unconfined]` IO/CLI/test entrypoints):
+
+- **Proved by Rattle + AnTT:** Every module (`src/parser.rt`, `src/compositor.rt`, `src/font8x16.rt`, `src/png.rt`, `src/gif.rt`, `src/y4m.rt`, `src/util.rt`, `src/main.rt`) builds with `require_proved = true`, statically proving all framebuffer offsets, SDF rounded-rect blends, LZW hash-table indexing, YUV420 plane writes, and PNG CRC/Adler loops memory-safe, bounds-safe, and free of integer overflow.
+
+## 3. Outside the AnTT Proof Kernel (Tested / Unconfined Scope)
+
+- OS filesystem writes and CLI argument handling (`#[unconfined]` in `src/main.rt`).
+- Artistic layout/typography quality (verified by rendering and visually inspecting all 4 1280×720 PNG keyframes in `docs/img/`).
+- Full third-party decoder equivalence beyond the 25 unit tests and CI `.comp` smoke checks.
+
+All proofs hold under [Rattle's documented threat model](https://github.com/rattle-foundation/rattle/blob/main/rattle/docs/THREAT_MODEL.md).
