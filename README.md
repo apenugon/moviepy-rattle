@@ -8,6 +8,8 @@ Turn declarative `.comp` timeline scripts into **1280×720 / 1080p / 4K RGBA mot
 [![maraca.dev moviepy_rattle_core couplet](https://maraca.dev/badge/moviepy_rattle_core-couplet.svg)](https://maraca.dev/#/seeds/moviepy_rattle_core)
 [![maraca.dev moviepy_rattle proof](https://maraca.dev/badge/moviepy_rattle.svg)](https://maraca.dev/#/seeds/moviepy_rattle)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apenugon-moviepy-rattle-0cc76b63/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apenugon-moviepy-rattle-0cc76b63)
+
 ---
 
 ## Live Rendered Output (100% Pure Rattle 1280×720 PNGs & GIF)
