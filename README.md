@@ -55,6 +55,8 @@ chmod +x moviepy-rattle
 
 ```bash
 maraca install moviepy_rattle
+# or add the verified core crate with upstream cargo-rattle (built-in maraca index):
+cargo rattle add moviepy_rattle_core --index maraca
 moviepy_rattle examples/podcast_clip.comp --keyframe audiogram.png --keyframe-ms 1600
 ```
 
