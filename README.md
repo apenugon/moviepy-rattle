@@ -4,6 +4,7 @@
 
 Turn declarative `.comp` timeline scripts into **1280×720 / 1080p / 4K RGBA motion graphics** — multi-stop gradients, anti-aliased SDF rounded cards with drop shadows, pill badges, crisp bitmap typography, karaoke captions, broadcast lower-thirds, progress bars, and animated audio waveforms — exporting directly to **PNG keyframes, animated GIF89a (LZW), and standard `YUV4MPEG2` (`.y4m`) video streams** at **69 FPS (`14.5 ms/frame`)** with zero Python, Pillow, MoviePy, Chromium, or FFmpeg required.
 
+[![Built with maraca](https://img.shields.io/badge/built%20with-maraca-f5b82e)](https://github.com/apenugon/maraca)
 [![maraca.dev moviepy_rattle_core proof](https://maraca.dev/badge/moviepy_rattle_core.svg)](https://maraca.dev/#/seeds/moviepy_rattle_core)
 [![maraca.dev moviepy_rattle_core couplet](https://maraca.dev/badge/moviepy_rattle_core-couplet.svg)](https://maraca.dev/#/seeds/moviepy_rattle_core)
 [![maraca.dev moviepy_rattle proof](https://maraca.dev/badge/moviepy_rattle.svg)](https://maraca.dev/#/seeds/moviepy_rattle)
